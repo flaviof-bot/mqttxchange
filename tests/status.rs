@@ -437,8 +437,14 @@ mod socket {
         let answer = ask(&path, b"status\n").await;
         assert_eq!(report::parse(&answer, "socket").unwrap(), published);
         // The client path agrees.
-        let (fetched, origin) =
-            mqttxchange::status::client::fetch(&path, &dir.path().join("none.json")).unwrap();
+        // The client is blocking; keep the current-thread runtime free to serve it.
+        let (socket_path, missing) = (path.clone(), dir.path().join("none.json"));
+        let (fetched, origin) = tokio::task::spawn_blocking(move || {
+            mqttxchange::status::client::fetch(&socket_path, &missing)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(origin, mqttxchange::status::client::Origin::Live);
         assert_eq!(fetched, published);
 
