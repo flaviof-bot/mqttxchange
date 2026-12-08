@@ -469,6 +469,7 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
 
 #[cfg(unix)]
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One end-to-end scenario against a real process.
 async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     use std::process::{Command, Stdio};
     let a = Peer::new().await;
