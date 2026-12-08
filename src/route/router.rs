@@ -250,6 +250,7 @@ pub struct Router {
     gates: Vec<Gates>,
     stats: Stats,
     topic_logs: Vec<ErrorLog>,
+    reload_added: std::collections::BTreeSet<usize>,
 }
 impl Router {
     /// Build the matching plan and gates. The cap defaults to MQTT's maximum.
@@ -294,6 +295,7 @@ impl Router {
             gates,
             stats,
             topic_logs,
+            reload_added: std::collections::BTreeSet::new(),
         })
     }
     /// Immutable routing/session bindings.

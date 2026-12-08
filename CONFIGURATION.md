@@ -387,7 +387,7 @@ clamped to 65,535. `None` uses that MQTT maximum. Overlong rewrites are dropped,
 not published. `explain` and `simulate` expose it as `--max-topic-bytes`; it is not
 a YAML field.
 
-Counters are available via `Router::stats()` (no status command yet):
+Counters live in one registry, `Router::stats()`; `mqttxchange status` (below) renders them:
 
 | Scope | Counters/gauges |
 |---|---|
@@ -425,3 +425,84 @@ New event inventory:
 Error repeat suppression reports skipped lines when that condition next logs.
 A terminal suppressed count remains available in the exact action counters;
 there is no background summary task in the pure router.
+
+## `status`: what the running service has done
+
+`mqttxchange status` answers "is it working, and how much?" from the running
+service, without reading logs. It needs no configuration files.
+
+```
+mqttxchange status [--by rule|broker|session] [--totals-only] [--json]
+                   [--watch DUR] [--socket PATH] [--file PATH]
+```
+
+* One row per rule (`--by rule`, the default): `MATCHED`, `FORWARDED`,
+  `THROTTLED` (`throttled_delayed`), `DROPPED` (`dropped_queue_full` plus overlong
+  topics and drain-deadline drops) and `ERRORS` (`publish_errors`).
+* `--by session` and `--by broker` show the same registry per session or per
+  broker: `RECEIVED`, `PUBLISHED`, `THROTTLED`, `DROPPED`, `CONNECTS`,
+  `DISCONNECTS` and the `QUEUED` gauge (`current_queue_depth`).
+* Every grouping ends with `TOTAL` (since this process started), computed from
+  the rows shown, so it always adds up, and `ALL TIME` (the snapshot history
+  plus this boot). `--totals-only` prints just those two rows.
+* After a `SIGHUP` reload, rows keep their counters when the rule (or session)
+  still exists, matched by identity (input, output, topic, topic prefix), not by
+  position. Rows added by the reload are marked `(added by reload)`; removed rules
+  stay as `(removed by reload)` rows and still count in `TOTAL`, so a changed
+  total is explained.
+* `--json` prints the full report plus the grouped table and a `source` object.
+  `--watch 2s` redraws until interrupted.
+* All counters are `u64`, monotonic and saturating. `SIGUSR2` zeroes the live
+  ("since boot") counters after folding them into the all-time history.
+  `SIGUSR1` logs every row and both totals at `info` (`rule counters`,
+  `session counters`, `rule totals`). Every `--stats-interval` (default 300 s)
+  the service logs `stats summary since boot` with the rule totals, but only
+  if they changed, so an idle bridge stays quiet.
+
+### The status socket
+
+The service listens on a Unix socket only. **There is no TCP listener.**
+
+* Path: `--status-socket`, default `$XDG_RUNTIME_DIR/mqttxchange/status.sock`,
+  else `/run/mqttxchange/status.sock`. A missing directory is created `0750`.
+  The socket is `0660`, so filesystem permissions decide who may ask.
+* The service refuses to start if the socket's directory is world-writable, if
+  something other than a socket exists at the path, or if another process is
+  listening on it. A stale socket file (nothing listening) is replaced. Abstract
+  socket names (`@...`) are refused because they ignore filesystem permissions.
+* The protocol is one request line: `status`, `status --by rule|broker|session`
+  or `version`. Anything else gets `error: unknown verb; this socket is read-only
+  ...` and the connection closes. No verb can change a counter, reload, read a
+  file or stop the process.
+* Bounds: requests over 256 bytes are refused, reads and writes time out after
+  2 s, and at most 8 connections are served at once. Answers come from an
+  in-memory copy of the report refreshed every second.
+* `SO_PEERCRED` is read on every connection and the peer's uid, gid and pid are
+  logged at `debug`. `--status-peer-uid U` answers only uid `U` and the service's
+  own uid. Refused requests log `warn` `status request refused; the socket only
+  answers read verbs` with `reason`, `peer_uid` and `suppressed`, at most once a
+  minute.
+* Answers contain counters, rule and broker names, session keys, topic filters
+  and timestamps only: never a credential, a payload or an endpoint.
+
+### The snapshot file
+
+`--status-file` (default `$XDG_STATE_HOME/mqttxchange/status.json`, else
+`/var/lib/mqttxchange/status.json`) holds the same JSON document the socket
+serves. The service rewrites it every 60 s and at shutdown, atomically: it writes
+a sibling temporary file (`0640`), syncs it, then renames it over the old one.
+At startup it becomes the all-time baseline. A truncated or corrupt file is
+logged at `warn` (`status snapshot ignored; all-time totals restart from zero`)
+and replaced at the next write; it never stops the service. A failed write logs
+`warn` `status snapshot not written`, at most once a minute.
+
+When the socket cannot be reached, `status` reads this file instead and says so
+on its first line, with the time it was written and its age:
+
+```
+FROM SNAPSHOT, NOT LIVE: the service did not answer (...)
+numbers are from /var/lib/mqttxchange/status.json written 2026-12-08 21:40:12 UTC (3m 4s ago)
+```
+
+`status` exits 1 and names both failures when neither the socket nor the
+snapshot is usable.

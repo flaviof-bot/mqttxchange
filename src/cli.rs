@@ -7,6 +7,7 @@ use crate::{
         simulate::{self, Options},
     },
 };
+use crate::status::report::By;
 use clap::Parser;
 use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
@@ -46,11 +47,29 @@ pub struct Cli {
     /// Maximum paced queue drain before disconnecting (e.g. 5s).
     #[arg(long, default_value = "5s", value_parser = parse_window)]
     pub drain_timeout: Duration,
+    /// Read-only status socket [default: `$XDG_RUNTIME_DIR/mqttxchange/status.sock`,
+    /// else `/run/mqttxchange/status.sock`]. Mode 0660; no TCP listener exists.
+    #[arg(long)]
+    pub status_socket: Option<PathBuf>,
+    /// All-time counter snapshot, rewritten atomically every 60 s and at shutdown
+    /// [default: `$XDG_STATE_HOME/mqttxchange/status.json`, else `/var/lib/mqttxchange/status.json`].
+    #[arg(long)]
+    pub status_file: Option<PathBuf>,
+    /// Answer status requests only from this uid (and the service's own uid).
+    #[arg(long)]
+    pub status_peer_uid: Option<u32>,
+    /// Interval of the `info` stats summary, logged only when the totals changed.
+    #[arg(long, default_value = "300s", value_parser = parse_window)]
+    pub stats_interval: Duration,
 }
 
-/// Offline dry runs: no broker is contacted and no credential is printed.
+/// Subcommands: offline dry runs, and the read-only `status` query. None of them
+/// prints a credential.
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
+    /// Show what the running service has done: per-rule counters with a TOTAL that
+    /// adds up, since boot and all time. Falls back to the snapshot file, saying so.
+    Status(StatusArgs),
     /// Show what every rule would do with one hypothetical message, and why.
     Explain(ExplainArgs),
     /// Replay a file of messages through the real router on a virtual clock.
@@ -95,6 +114,29 @@ pub struct SimulateArgs {
     /// Byte cap on rewritten topics (default and maximum: 65535).
     #[arg(long)]
     pub max_topic_bytes: Option<usize>,
+}
+
+/// `status` options.
+#[derive(Debug, clap::Args)]
+pub struct StatusArgs {
+    /// Group rows by rule, broker or session; TOTAL is always the sum of the rows.
+    #[arg(long, value_enum, default_value_t = By::Rule)]
+    pub by: By,
+    /// Print only the TOTAL (since boot) and ALL TIME rows.
+    #[arg(long)]
+    pub totals_only: bool,
+    /// Machine-readable output: the full report plus the grouped table.
+    #[arg(long)]
+    pub json: bool,
+    /// Redraw every DUR (e.g. 2s) until interrupted.
+    #[arg(long, value_parser = parse_window)]
+    pub watch: Option<Duration>,
+    /// Service socket [default: as the service's `--status-socket`].
+    #[arg(long)]
+    pub socket: Option<PathBuf>,
+    /// Snapshot read when the socket is unreachable [default: as `--status-file`].
+    #[arg(long)]
+    pub file: Option<PathBuf>,
 }
 
 fn parse_window(text: &str) -> Result<Duration, String> {
@@ -150,6 +192,9 @@ pub enum CliError {
     /// The `simulate --input` file could not be read.
     #[error("{0}:1:1: cannot read simulate input; expected a readable UTF-8 file")]
     Input(String),
+    /// The status socket, snapshot or query failed.
+    #[error(transparent)]
+    Status(#[from] crate::status::StatusError),
 }
 
 /// Discover a file with injectable environment and filesystem predicates.
@@ -206,6 +251,24 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         .try_init()
         .map_err(|_| CliError::Logging)?;
     let env = |name: &str| std::env::var(name).ok();
+    if let Some(Command::Status(args)) = &cli.command {
+        // Reads the service's socket or snapshot only; no configuration is needed.
+        let request = crate::status::client::Request {
+            socket: args
+                .socket
+                .clone()
+                .unwrap_or_else(|| crate::status::default_socket(&env)),
+            file: args
+                .file
+                .clone()
+                .unwrap_or_else(|| crate::status::default_file(&env)),
+            by: args.by,
+            totals_only: args.totals_only,
+            json: args.json,
+            watch: args.watch,
+        };
+        return Ok(crate::status::client::run(&request)?);
+    }
     let brokers = discover(cli.brokers, "brokers", &env, &|p| p.is_file())?;
     let rules = discover(cli.rules, "rules", &env, &|p| p.is_file())?;
     let snapshot = Snapshot::load_with_options(
@@ -247,11 +310,33 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         return probe(&snapshot);
     }
     if !cli.check && !cli.print_plan {
+        #[cfg(unix)]
+        let status = crate::status::server::Options {
+            socket: cli
+                .status_socket
+                .unwrap_or_else(|| crate::status::default_socket(&env)),
+            file: cli
+                .status_file
+                .unwrap_or_else(|| crate::status::default_file(&env)),
+            peer_uid: cli.status_peer_uid,
+            stats_interval: cli.stats_interval,
+        };
         executor()?.block_on(async {
             let mut runtime = crate::mqtt::runtime::Runtime::from_snapshot(
                 std::sync::Arc::new(snapshot),
                 &instance,
             )?;
+            #[cfg(unix)]
+            crate::lifecycle::serve_with_status(
+                &mut runtime,
+                &brokers,
+                &rules,
+                cli.allow_loops,
+                cli.drain_timeout,
+                Some(crate::status::server::StatusService::start(status)?),
+            )
+            .await?;
+            #[cfg(not(unix))]
             crate::lifecycle::serve(
                 &mut runtime,
                 &brokers,
@@ -293,6 +378,8 @@ fn probe(snapshot: &Snapshot) -> Result<(), CliError> {
 /// Render an `explain` or `simulate` report for a validated snapshot.
 fn dry_run(snapshot: &Snapshot, command: Command) -> Result<String, CliError> {
     match command {
+        // Answered in `run` before any configuration is read.
+        Command::Status(_) => Ok(String::new()),
         Command::Explain(args) => {
             let qos = match args.qos {
                 0 => Qos::AtMostOnce,

@@ -9,3 +9,4 @@ pub mod mqtt;
 pub mod offline;
 pub mod rate;
 pub mod route;
+pub mod status;

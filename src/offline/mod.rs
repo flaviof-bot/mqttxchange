@@ -4,7 +4,7 @@
 //! clock reading, and is byte-for-byte deterministic for the same input.
 pub mod explain;
 pub mod input;
-mod json;
+pub(crate) mod json;
 pub mod simulate;
 
 use crate::{

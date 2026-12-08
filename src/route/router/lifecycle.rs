@@ -9,8 +9,12 @@ impl Router {
     /// Move retained gates into a prepared router. Indices are reconciled by
     /// identity, never by declaration order. Removed rule accounting is retained
     /// after active rows so already transformed egress entries can still drain.
-    pub(crate) fn inherit(&mut self, old: &mut Self) {
+    /// Rules configured now but not before are marked as added by this reload.
+    pub fn inherit(&mut self, old: &mut Self) {
         let active = self.plan.rules.len();
+        self.reload_added = (0..active)
+            .filter(|&index| !old.rule_keys.contains(&self.rule_keys[index]))
+            .collect();
         let mut mapping = Vec::new();
         for (index, key) in old.rule_keys.iter().enumerate() {
             let target = self
@@ -87,6 +91,25 @@ impl Router {
             retired_rules = self.rule_keys.len() - active,
             "rule counters reconciled by identity"
         );
+    }
+
+    /// Stable identity of a counter row, including rows retired by a reload.
+    #[must_use]
+    pub fn rule_identity(&self, index: usize) -> Option<&str> {
+        self.rule_keys.get(index).map(String::as_str)
+    }
+
+    /// Rows below this index are configured rules; rows at or above it were
+    /// removed by a reload and keep their counters.
+    #[must_use]
+    pub fn active_rules(&self) -> usize {
+        self.plan.rules.len()
+    }
+
+    /// Whether the most recent reload added this rule row.
+    #[must_use]
+    pub fn rule_added(&self, index: usize) -> bool {
+        self.reload_added.contains(&index)
     }
 
     /// Clear live counters, preserving connection and queue gauges. Persistence

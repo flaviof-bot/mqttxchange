@@ -225,3 +225,27 @@ as an error that rumqttc does not distinguish from a TCP failure, so a missing
 client certificate can still be reported as `unreachable` (fast, never as a
 timeout); the client never received the alert that would prove it was TLS.
 Raw library errors are still never formatted.
+
+## Status: one registry, one report
+
+The router's `Stats` is the only place a counter changes, on the same call that
+performs the action. `status::report::Report::build` is the only rendering of it:
+the socket answer, the snapshot file, `status --json`, the `SIGUSR1` dump and the
+periodic summary all come from that one structure, so they cannot drift apart.
+Groupings (`Report::table`) compute `TOTAL` from the rows they show.
+
+The service loop owns the registry, so the socket task never touches it. Once a
+second the loop publishes a fresh report into a shared, immutable string, and the
+socket answers from that string. A slow or hostile client can therefore hold
+neither the router nor a lock that the router needs. All-time totals are a
+baseline (`History`, keyed by rule identity and session key) plus the live
+registry; the baseline comes from the snapshot at startup, and `SIGUSR2` takes the
+current all-time view as the new baseline before zeroing the live counters.
+
+Reload marks: `Router::inherit` records which active rules were not in the old
+router, and keeps removed rules as retired rows after the active ones. The report
+labels them `added` and `removed`.
+
+JSON is written with the crate's small ordered writer and read back with the YAML
+deserializer that the configuration already uses (JSON is valid YAML 1.2), so the
+status code adds no dependency.

@@ -415,6 +415,10 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
         .arg("--rules")
         .arg(files.rules())
         .args(["--drain-timeout", "1ms"])
+        .arg("--status-socket")
+        .arg(files.temp.path().join("run").join("status.sock"))
+        .arg("--status-file")
+        .arg(files.temp.path().join("status.json"))
         .env("NOTIFY_SOCKET", &path)
         .env("WATCHDOG_USEC", "200000")
         .env_remove("WATCHDOG_PID")
@@ -471,6 +475,21 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     let b = Peer::new().await;
     let files = Files::new(a.port, b.port);
     let log = files.temp.path().join("service.log");
+    let socket = files.temp.path().join("run").join("status.sock");
+    let snapshot = files.temp.path().join("state").join("status.json");
+    let query = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+            .arg("status")
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--file")
+            .arg(&snapshot)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
     let mut child = Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
         .args([
             "--brokers",
@@ -481,6 +500,10 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
             "signal-test",
             "--drain-timeout",
             "100ms",
+            "--status-socket",
+            socket.to_str().unwrap(),
+            "--status-file",
+            snapshot.to_str().unwrap(),
         ])
         .env_remove("NOTIFY_SOCKET")
         .env_remove("RUST_LOG")
@@ -499,7 +522,24 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     };
     tokio::time::sleep(Duration::from_millis(250)).await;
     a.send.send(200).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o660);
+    }
+    let live = query(&[]);
+    println!("--- live `mqttxchange status` while running:\n{live}");
+    println!(
+        "--- live `mqttxchange status --by session`:\n{}",
+        query(&["--by", "session"])
+    );
+    assert!(!live.contains("FROM SNAPSHOT"), "{live}");
+    assert!(
+        live.lines()
+            .any(|l| l.starts_with("TOTAL") && l.contains("200")),
+        "{live}"
+    );
     signal("-USR1");
     tokio::time::sleep(Duration::from_millis(30)).await;
     std::fs::write(files.rules(), "bad: [").unwrap();
@@ -528,4 +568,17 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     assert!(output.contains("live counters reset"), "{output}");
     assert!(output.contains("dropped_drain_timeout: 199"), "{output}");
     assert!(output.contains("shutdown complete"), "{output}");
+    assert!(output.contains("rule totals"), "{output}");
+    assert!(!socket.exists(), "socket removed at shutdown");
+    // Service gone: `status` reads the shutdown snapshot and says so. SIGUSR2 zeroed
+    // the live counters but folded them into the all-time history first.
+    let fallback = query(&[]);
+    println!("--- `mqttxchange status` after exit:\n{fallback}");
+    assert!(fallback.starts_with("FROM SNAPSHOT, NOT LIVE"), "{fallback}");
+    assert!(
+        fallback
+            .lines()
+            .any(|l| l.starts_with("ALL TIME") && l.contains("200")),
+        "{fallback}"
+    );
 }
