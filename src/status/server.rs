@@ -255,7 +255,8 @@ fn prepare(path: &Path) -> Result<(), StatusError> {
             .create(dir)
             .map_err(fail("create the status socket directory", &dir_shown))?;
     }
-    let meta = fs::metadata(dir).map_err(fail("inspect the status socket directory", &dir_shown))?;
+    let meta =
+        fs::metadata(dir).map_err(fail("inspect the status socket directory", &dir_shown))?;
     if meta.permissions().mode() & 0o002 != 0 {
         return Err(StatusError::WorldWritable(dir_shown));
     }
@@ -526,7 +527,9 @@ impl StatusService {
     /// Write the snapshot; a failure is logged (rate-limited) and the service continues.
     pub fn snapshot(&mut self, router: &Router) {
         match write_snapshot(&self.options.file, &self.report(router)) {
-            Ok(()) => tracing::debug!(path = %self.options.file.display(), "status snapshot written"),
+            Ok(()) => {
+                tracing::debug!(path = %self.options.file.display(), "status snapshot written")
+            }
             Err(error) => {
                 if let Some(suppressed) = self.write_failures.allow() {
                     tracing::warn!(%error, suppressed, "status snapshot not written; all-time totals will not survive a restart");

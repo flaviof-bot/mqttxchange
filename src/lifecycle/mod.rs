@@ -1,13 +1,13 @@
 //! Unix signals and optional Linux service-manager notification.
 pub mod notify;
+#[cfg(unix)]
+use crate::status::server::{SNAPSHOT_INTERVAL, StatusService};
 use crate::{
     cli::CliError,
     config::{Snapshot, loopcheck::Limits},
     mqtt::runtime::Runtime,
 };
 use std::{path::Path, sync::Arc, time::Duration};
-#[cfg(unix)]
-use crate::status::server::{SNAPSHOT_INTERVAL, StatusService};
 
 /// Load both files and all local connection material before touching live state.
 /// Errors are logged and deliberately do not escape to the process boundary.

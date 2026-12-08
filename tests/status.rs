@@ -123,7 +123,11 @@ fn every_counter_increments_exactly_once_per_action() {
         (1, 1, 0)
     );
     assert_eq!(
-        (row.dropped_queue_full, row.dropped_other, row.publish_errors),
+        (
+            row.dropped_queue_full,
+            row.dropped_other,
+            row.publish_errors
+        ),
         (0, 0, 0)
     );
     assert!(row.last_forwarded_at.is_some() && row.last_drop_at.is_none());
@@ -215,7 +219,10 @@ fn total_equals_the_sum_of_its_rows_for_every_grouping() {
             assert!(total_line.contains(&value.to_string()), "{text}");
         }
         let totals_only = r.render(by, true);
-        assert_eq!(totals_only.lines().filter(|l| l.starts_with('[')).count(), 0);
+        assert_eq!(
+            totals_only.lines().filter(|l| l.starts_with('[')).count(),
+            0
+        );
         assert!(totals_only.contains("TOTAL") && totals_only.contains("ALL TIME"));
     }
     // And the totals match the registry itself, not just the table.
@@ -223,7 +230,10 @@ fn total_equals_the_sum_of_its_rows_for_every_grouping() {
     let rules = r.table(By::Rule).total;
     assert_eq!(rules[0], stats.rules.iter().map(|s| s.matched).sum::<u64>());
     assert_eq!(rules[0], 7 + 7 + 3);
-    assert_eq!(rules[1], stats.rules.iter().map(|s| s.forwarded).sum::<u64>());
+    assert_eq!(
+        rules[1],
+        stats.rules.iter().map(|s| s.forwarded).sum::<u64>()
+    );
     let sessions = r.table(By::Session).total;
     assert_eq!(sessions[0], 7 + 3 + 1);
     assert_eq!(sessions, r.table(By::Broker).total);
@@ -308,7 +318,10 @@ fn truncated_or_corrupt_snapshot_is_reported_and_ignored() {
         let error =
             mqttxchange::status::client::fetch(&dir.path().join("absent.sock"), &path).unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("not a usable status document"), "{message}");
+        assert!(
+            message.contains("not a usable status document"),
+            "{message}"
+        );
         assert!(message.contains("absent.sock"), "{message}");
     }
 }
@@ -338,7 +351,10 @@ fn counters_survive_a_reload_that_keeps_one_rule_and_adds_and_removes_others() {
     next.inherit(&mut old);
     let r = build(&next);
     let keep = rule_row(&r, "keep/+");
-    assert_eq!((keep.index, keep.change, keep.matched), (1, Change::Unchanged, 3));
+    assert_eq!(
+        (keep.index, keep.change, keep.matched),
+        (1, Change::Unchanged, 3)
+    );
     assert_eq!(keep.forwarded, 3);
     let added = rule_row(&r, "new/#");
     assert_eq!((added.change, added.matched), (Change::Added, 0));
@@ -390,11 +406,7 @@ mod socket {
 
         let answer = ask(&path, b"status\n").await;
         assert_eq!(report::parse(&answer, "socket").unwrap(), published);
-        assert!(
-            ask(&path, b"version\n")
-                .await
-                .starts_with("mqttxchange 0.")
-        );
+        assert!(ask(&path, b"version\n").await.starts_with("mqttxchange 0."));
         let refused: Vec<Vec<u8>> = vec![
             b"reset\n".to_vec(),
             b"reload\n".to_vec(),
@@ -406,7 +418,10 @@ mod socket {
         ];
         for request in &refused {
             let answer = ask(&path, request).await;
-            println!("{:?} -> {answer}", String::from_utf8_lossy(&request[..request.len().min(20)]));
+            println!(
+                "{:?} -> {answer}",
+                String::from_utf8_lossy(&request[..request.len().min(20)])
+            );
             assert!(answer.starts_with("error: "), "{answer}");
         }
         assert!(

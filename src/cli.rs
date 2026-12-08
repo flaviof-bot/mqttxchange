@@ -1,4 +1,5 @@
 //! CLI and deterministic configuration discovery for offline checking.
+use crate::status::report::By;
 use crate::{
     config::{Snapshot, duration::Window},
     mqtt::transport::{Message, Qos},
@@ -7,7 +8,6 @@ use crate::{
         simulate::{self, Options},
     },
 };
-use crate::status::report::By;
 use clap::Parser;
 use std::{io::IsTerminal, path::PathBuf, time::Duration};
 

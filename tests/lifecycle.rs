@@ -574,7 +574,10 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     // the live counters but folded them into the all-time history first.
     let fallback = query(&[]);
     println!("--- `mqttxchange status` after exit:\n{fallback}");
-    assert!(fallback.starts_with("FROM SNAPSHOT, NOT LIVE"), "{fallback}");
+    assert!(
+        fallback.starts_with("FROM SNAPSHOT, NOT LIVE"),
+        "{fallback}"
+    );
     assert!(
         fallback
             .lines()

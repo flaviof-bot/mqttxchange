@@ -439,7 +439,11 @@ impl Report {
                 rule.output
             );
         }
-        let added = self.rules.iter().filter(|r| r.change == Change::Added).count();
+        let added = self
+            .rules
+            .iter()
+            .filter(|r| r.change == Change::Added)
+            .count();
         let removed = self
             .rules
             .iter()
@@ -475,7 +479,10 @@ impl Report {
                 .iter()
                 .map(|r| {
                     Json::Obj(vec![
-                        ("labels", Json::Arr(r.labels.iter().map(Json::str).collect())),
+                        (
+                            "labels",
+                            Json::Arr(r.labels.iter().map(Json::str).collect()),
+                        ),
                         ("values", numbers(&r.values)),
                         ("change", Json::str(r.change.as_str())),
                     ])
@@ -514,7 +521,10 @@ impl Report {
             ("all_time_since", Json::Num(self.all_time_since)),
             ("sessions_connected", Json::Num(self.sessions_connected)),
             ("sessions_total", Json::Num(self.sessions_total)),
-            ("rules", Json::Arr(self.rules.iter().map(rule_json).collect())),
+            (
+                "rules",
+                Json::Arr(self.rules.iter().map(rule_json).collect()),
+            ),
             (
                 "sessions",
                 Json::Arr(self.sessions.iter().map(session_json).collect()),
@@ -650,7 +660,9 @@ fn session_row(key: &str, broker: &str, change: Change, c: &SessionStats) -> Ses
 fn add_rule(into: &mut RuleRow, base: &RuleRow) {
     into.matched = into.matched.saturating_add(base.matched);
     into.forwarded = into.forwarded.saturating_add(base.forwarded);
-    into.throttled_delayed = into.throttled_delayed.saturating_add(base.throttled_delayed);
+    into.throttled_delayed = into
+        .throttled_delayed
+        .saturating_add(base.throttled_delayed);
     into.dropped_queue_full = into
         .dropped_queue_full
         .saturating_add(base.dropped_queue_full);
@@ -664,7 +676,9 @@ fn add_rule(into: &mut RuleRow, base: &RuleRow) {
 fn add_session(into: &mut SessionRow, base: &SessionRow) {
     into.received = into.received.saturating_add(base.received);
     into.published = into.published.saturating_add(base.published);
-    into.throttled_delayed = into.throttled_delayed.saturating_add(base.throttled_delayed);
+    into.throttled_delayed = into
+        .throttled_delayed
+        .saturating_add(base.throttled_delayed);
     into.dropped_queue_full = into
         .dropped_queue_full
         .saturating_add(base.dropped_queue_full);
@@ -740,7 +754,10 @@ fn by_broker(sessions: &[SessionRow]) -> Vec<TableRow> {
     let mut rows: Vec<TableRow> = Vec::new();
     for s in sessions {
         let values = session_values(s);
-        if let Some(row) = rows.iter_mut().find(|r| r.labels.first() == Some(&s.broker)) {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.labels.first() == Some(&s.broker))
+        {
             add_values(&mut row.values, &values);
             if s.change == Change::Unchanged {
                 row.change = Change::Unchanged;
