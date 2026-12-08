@@ -98,7 +98,9 @@ fn every_counter_increments_exactly_once_per_action() {
     let config = snapshot(["", "", ""], vec![rule("a", "b", "sensor/+")]);
     let mut router = Router::new(&config, "test", None).unwrap();
     let (a, b) = (session(&router, "a"), session(&router, "b"));
-    let mut transports: Vec<FakeEgress> = (0..2).map(|_| FakeEgress::recording()).collect();
+    let mut transports: Vec<FakeEgress> = (0..router.plan().sessions.len())
+        .map(|_| FakeEgress::recording())
+        .collect();
     router.connected(a).unwrap();
     router.connected(b).unwrap();
     router.connected(b).unwrap(); // already connected: no transition, no count
@@ -373,7 +375,7 @@ fn counters_survive_a_reload_that_keeps_one_rule_and_adds_and_removes_others() {
 #[cfg(unix)]
 mod socket {
     use super::{By, Snapshot, StatusError, build, busy_router, drive, message, report, setup};
-    use mqttxchange::status::server::{MAX_REQUEST, StatusSocket};
+    use mqttxchange::status::server::{DRAIN_LIMIT, MAX_REQUEST, StatusSocket};
     use std::{os::unix::fs::PermissionsExt, path::Path};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -415,6 +417,7 @@ mod socket {
             b"\xff\xfe\n".to_vec(),
             vec![b'a'; MAX_REQUEST + 1],
             vec![b'a'; 64 * 1024],
+            vec![b'a'; DRAIN_LIMIT / 2],
         ];
         for request in &refused {
             let answer = ask(&path, request).await;
@@ -507,7 +510,7 @@ mod socket {
         std::fs::write(&brokers, text).unwrap();
         std::fs::write(
             &rules,
-            "rules:\n  - input: a\n    output: b\n    topic: sensor/+\n",
+            "rules:\n  - in: a\n    out: b\n    topic: sensor/+\n",
         )
         .unwrap();
         let env = |key: &str| match key {

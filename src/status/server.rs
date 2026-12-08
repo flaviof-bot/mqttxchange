@@ -32,6 +32,9 @@ pub const MAX_REQUEST: usize = 256;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Connections served at once; further clients are closed unanswered.
 pub const MAX_CONNECTIONS: usize = 8;
+/// After refusing a request, at most this much unread input is discarded (with a
+/// fixed buffer, within [`IO_TIMEOUT`]) so the client can read the error line.
+pub const DRAIN_LIMIT: usize = 128 * 1024;
 /// How often the snapshot is rewritten while the service runs.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -320,6 +323,7 @@ async fn serve_one(mut stream: UnixStream, shared: &Shared) {
         Err(_) => Err(Rejection::Timeout),
         Ok(line) => line.and_then(|line| parse_request(&line)),
     };
+    let refused = answer.is_err();
     let text: Arc<str> = match answer {
         Ok(Verb::Status(_)) => shared.current(),
         Ok(Verb::Version) => Arc::from(format!("mqttxchange {}\n", env!("CARGO_PKG_VERSION"))),
@@ -333,6 +337,21 @@ async fn serve_one(mut stream: UnixStream, shared: &Shared) {
         stream.shutdown().await
     })
     .await;
+    if refused {
+        // Closing with unread input makes Linux reset the connection, and the
+        // client would lose the error line. Discard a bounded remainder first.
+        let _ = tokio::time::timeout(IO_TIMEOUT, async {
+            let mut sink = [0u8; 4096];
+            let mut discarded = 0usize;
+            while discarded < DRAIN_LIMIT {
+                match stream.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => discarded = discarded.saturating_add(n),
+                }
+            }
+        })
+        .await;
+    }
 }
 
 /// Bytes up to the first newline or end of stream; never more than

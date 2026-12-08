@@ -474,7 +474,8 @@ The service listens on a Unix socket only. **There is no TCP listener.**
   or `version`. Anything else gets `error: unknown verb; this socket is read-only
   ...` and the connection closes. No verb can change a counter, reload, read a
   file or stop the process.
-* Bounds: requests over 256 bytes are refused, reads and writes time out after
+* Bounds: requests over 256 bytes are refused (up to 128 KiB of the excess is
+  discarded so the client can read the error), reads and writes time out after
   2 s, and at most 8 connections are served at once. Answers come from an
   in-memory copy of the report refreshed every second.
 * `SO_PEERCRED` is read on every connection and the peer's uid, gid and pid are
