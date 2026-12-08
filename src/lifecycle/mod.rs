@@ -105,10 +105,9 @@ pub async fn serve_with_status(
         tokio::select! {
             result = runtime.run() => result?,
             _ = hup.recv() => {
-                if reload(runtime, brokers, rules, allow_loops, timeout).await {
-                    if let Some(service) = status.as_mut() {
-                        service.reloaded(runtime.router());
-                    }
+                let applied = reload(runtime, brokers, rules, allow_loops, timeout).await;
+                if let (true, Some(service)) = (applied, status.as_mut()) {
+                    service.reloaded(runtime.router());
                 }
             }
             _ = usr1.recv() => match &status {

@@ -1,5 +1,5 @@
 //! CLI and deterministic configuration discovery for offline checking.
-use crate::status::report::By;
+use crate::status::{client::Request, default_file, default_socket, report::By};
 use crate::{
     config::{Snapshot, duration::Window},
     mqtt::transport::{Message, Qos},
@@ -229,6 +229,7 @@ pub fn discover(
 ///
 /// # Errors
 /// Returns configuration, discovery or startup errors for the main shim to map to exit 1.
+#[allow(clippy::too_many_lines)] // One linear startup sequence; each step is a call.
 pub fn run(cli: Cli) -> Result<(), CliError> {
     // A dry run's report is its output; routine lifecycle lines would only be noise.
     let default_level = if cli.command.is_some() {
@@ -253,21 +254,7 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
     let env = |name: &str| std::env::var(name).ok();
     if let Some(Command::Status(args)) = &cli.command {
         // Reads the service's socket or snapshot only; no configuration is needed.
-        let request = crate::status::client::Request {
-            socket: args
-                .socket
-                .clone()
-                .unwrap_or_else(|| crate::status::default_socket(&env)),
-            file: args
-                .file
-                .clone()
-                .unwrap_or_else(|| crate::status::default_file(&env)),
-            by: args.by,
-            totals_only: args.totals_only,
-            json: args.json,
-            watch: args.watch,
-        };
-        return Ok(crate::status::client::run(&request)?);
+        return Ok(crate::status::client::run(&status_request(args, &env))?);
     }
     let brokers = discover(cli.brokers, "brokers", &env, &|p| p.is_file())?;
     let rules = discover(cli.rules, "rules", &env, &|p| p.is_file())?;
@@ -312,12 +299,8 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
     if !cli.check && !cli.print_plan {
         #[cfg(unix)]
         let status = crate::status::server::Options {
-            socket: cli
-                .status_socket
-                .unwrap_or_else(|| crate::status::default_socket(&env)),
-            file: cli
-                .status_file
-                .unwrap_or_else(|| crate::status::default_file(&env)),
+            socket: cli.status_socket.unwrap_or_else(|| default_socket(&env)),
+            file: cli.status_file.unwrap_or_else(|| default_file(&env)),
             peer_uid: cli.status_peer_uid,
             stats_interval: cli.stats_interval,
         };
@@ -349,6 +332,18 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         })?;
     }
     Ok(())
+}
+
+/// Resolve `status` flags against the documented defaults.
+fn status_request(args: &StatusArgs, env: &impl Fn(&str) -> Option<String>) -> Request {
+    Request {
+        socket: args.socket.clone().unwrap_or_else(|| default_socket(env)),
+        file: args.file.clone().unwrap_or_else(|| default_file(env)),
+        by: args.by,
+        totals_only: args.totals_only,
+        json: args.json,
+        watch: args.watch,
+    }
 }
 
 fn executor() -> Result<tokio::runtime::Runtime, CliError> {

@@ -311,11 +311,10 @@ async fn serve_one(mut stream: UnixStream, shared: &Shared) {
         peer_pid = credentials.and_then(|c| c.pid()),
         "status client connected"
     );
-    if let Some(allowed) = shared.peer_uid {
-        if uid != Some(allowed) && uid != Some(shared.own_uid) {
-            shared.reject(Rejection::Peer, uid);
-            return;
-        }
+    let permitted = |allowed: u32| uid == Some(allowed) || uid == Some(shared.own_uid);
+    if shared.peer_uid.is_some_and(|allowed| !permitted(allowed)) {
+        shared.reject(Rejection::Peer, uid);
+        return;
     }
     let answer = match tokio::time::timeout(IO_TIMEOUT, read_request(&mut stream)).await {
         Err(_) => Err(Rejection::Timeout),
@@ -528,7 +527,7 @@ impl StatusService {
     pub fn snapshot(&mut self, router: &Router) {
         match write_snapshot(&self.options.file, &self.report(router)) {
             Ok(()) => {
-                tracing::debug!(path = %self.options.file.display(), "status snapshot written")
+                tracing::debug!(path = %self.options.file.display(), "status snapshot written");
             }
             Err(error) => {
                 if let Some(suppressed) = self.write_failures.allow() {
