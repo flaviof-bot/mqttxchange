@@ -90,9 +90,7 @@ async fn terminal_accept_error_reports_cause_and_suppressed_count() {
     let lines = capture.lines("HTTP listener stopped");
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("ERROR") && lines[0].contains("suppressed=9"));
-    assert!(
-        lines[0].contains(
-            &io::Error::from_raw_os_error(rustix::io::Errno::BADF.raw_os_error()).to_string()
-        )
-    );
+    assert!(lines[0].contains(
+        &io::Error::from_raw_os_error(rustix::io::Errno::BADF.raw_os_error()).to_string()
+    ));
 }

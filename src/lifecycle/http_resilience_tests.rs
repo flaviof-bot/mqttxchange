@@ -64,7 +64,11 @@ async fn aborted_http_listener_preserves_status_and_forwarding() {
         ),
     )
     .unwrap();
-    std::fs::write(&rules, "- in: source\n  out: destination\n  topic: test/#\n").unwrap();
+    std::fs::write(
+        &rules,
+        "- in: source\n  out: destination\n  topic: test/#\n",
+    )
+    .unwrap();
     let mut runtime = Runtime::from_snapshot(
         Arc::new(Snapshot::load(&brokers, &rules).unwrap()),
         "http-resilience",

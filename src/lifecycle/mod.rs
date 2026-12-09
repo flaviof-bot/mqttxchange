@@ -1,7 +1,7 @@
 //! Unix signals and optional Linux service-manager notification.
-pub mod notify;
 #[cfg(all(test, unix, feature = "http-metrics"))]
 pub(crate) mod http_resilience_tests;
+pub mod notify;
 use crate::{
     cli::CliError,
     config::{Snapshot, loopcheck::Limits},
