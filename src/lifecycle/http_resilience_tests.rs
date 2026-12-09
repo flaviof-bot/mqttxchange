@@ -93,7 +93,7 @@ async fn aborted_http_listener_preserves_status_and_forwarding() {
         let (header, subscribe) = packet(&mut stream).await;
         assert_eq!(header, 0x82);
         stream
-            .write_all(&[0x90, 4, subscribe[0], subscribe[1], 0, 0])
+            .write_all(&[0x90, 4, subscribe[0], subscribe[1], 0, 2])
             .await
             .unwrap();
         receive.await.unwrap();
