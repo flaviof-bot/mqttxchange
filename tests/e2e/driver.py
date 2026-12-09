@@ -44,7 +44,7 @@ def main():
             "binary lacks http-metrics; build with cargo build --locked --features http-metrics")
     # Pull before starting the suite deadline. No MQTT client is installed on the host.
     broker_image = os.environ.get("MQTTX_MOSQUITTO_IMAGE", "docker.io/library/eclipse-mosquitto:2")
-    command([engine, "image", "inspect", broker_image], check=False)
+
     if command([engine, "image", "inspect", broker_image], check=False).returncode:
         command([engine, "pull", broker_image], timeout=180, visible=True)
     base = Path(os.environ.get("E2E_ARTIFACTS", tempfile.mkdtemp(prefix="mqttx-e2e-"))).resolve()
@@ -64,6 +64,7 @@ def main():
             result = "FAIL"
             try:
                 spec = importlib.util.spec_from_file_location(name, path)
+                assert spec is not None and spec.loader is not None
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 module.run(stack)
@@ -73,12 +74,20 @@ def main():
                 print(f"{name}: FAIL: {error}", flush=True)
                 (stack.directory / "failure.txt").write_text(traceback.format_exc())
             finally:
+                # An interrupt during cleanup must not strand the remaining stack.
+                # Every cleanup operation already has its own short deadline.
+                signal.alarm(0)
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 try:
                     stack.finish()
                 except Exception as error:
                     result = "FAIL"
                     print(f"{name}: cleanup/collection FAIL: {error}", flush=True)
                 results.append((name, result, time.monotonic() - begin))
+                signal.signal(signal.SIGINT, interrupted)
+                signal.signal(signal.SIGTERM, interrupted)
+                signal.alarm(max(1, int(285 - (time.monotonic() - started))))
     except KeyboardInterrupt as error:
         print(f"e2e interrupted/deadline: {error}", flush=True)
         return 130

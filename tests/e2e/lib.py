@@ -7,7 +7,7 @@ import http.client
 import json
 import os
 from pathlib import Path
-import re
+
 import socket
 import subprocess
 import threading
@@ -21,6 +21,8 @@ def require(condition, message):
 
 
 def command(argv, timeout=30, check=True, visible=False, **kwargs):
+    if "input" not in kwargs:
+        kwargs.setdefault("stdin", subprocess.DEVNULL)
     result = subprocess.run([str(a) for a in argv], timeout=timeout, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
     if visible:
@@ -54,6 +56,7 @@ class Subscriber:
         self.stack = stack
         self.name = name
         self.rows = []
+        self.errors = []
         self.ready = threading.Event()
         self.changed = threading.Condition()
         self.raw = (stack.directory / f"{name}.log").open("w")
@@ -72,24 +75,30 @@ class Subscriber:
         return self.ready.is_set()
 
     def _read(self):
+        assert self.process.stdout is not None
         for line in self.process.stdout:
             self.raw.write(line)
             self.raw.flush()
             if "received SUBACK" in line:
                 self.ready.set()
             if line.startswith("MSG:"):
-                timestamp, topic, payload = line[4:].rstrip("\r\n").split("\t", 2)
-                with self.changed:
-                    self.rows.append((float(timestamp), topic, bytes.fromhex(payload)))
-                    self.changed.notify_all()
+                try:
+                    timestamp, topic, payload = line[4:].rstrip("\r\n").split("\t", 2)
+                    with self.changed:
+                        self.rows.append((float(timestamp), topic, bytes.fromhex(payload)))
+                        self.changed.notify_all()
+                except ValueError as error:
+                    self.errors.append(f"malformed subscriber record: {line!r}: {error}")
 
     def count(self, count, timeout=15):
         def arrived():
+            require(not self.errors, str(self.errors))
             require(self.process.poll() is None, f"subscriber {self.name} exited")
             return len(self.rows) >= count
         wait_for(f"{self.name}: {count} messages (currently {len(self.rows)})", arrived, timeout)
 
     def exact(self, expected):
+        require(not self.errors, str(self.errors))
         actual = [(topic, payload) for _, topic, payload in self.rows]
         require(actual == expected, f"{self.name} exact transcript: expected {expected!r}, got {actual!r}")
 
@@ -224,7 +233,8 @@ class Stack:
 
     def log(self):
         if not self.binary:
-            return self.engine_command("logs", self.app_container).stdout + self.engine_command("logs", self.app_container).stderr
+            result = self.engine_command("logs", self.app_container)
+            return result.stdout + result.stderr
         return (self.directory / "mqttxchange.log").read_text()
 
     def connects(self, broker):
@@ -244,7 +254,7 @@ class Stack:
             while not self.monitor_stop.is_set():
                 health = self.http("/healthz")[0]
                 ready = self.http("/readyz")[0]
-                alive = self.process.poll() is None if self.binary else self.engine_command(
+                alive = self.process.poll() is None if self.process else self.engine_command(
                     "inspect", "--format", "{{.State.Running}}", self.app_container).stdout.strip() == "true"
                 self.samples.append((time.monotonic(), health, ready, alive))
                 if health != 200 or not alive:
@@ -273,7 +283,10 @@ class Stack:
             except Exception as error:
                 errors.append(str(error))
         for sub in self.subscribers:
-            sub.close()
+            try:
+                sub.close()
+            except Exception as error:
+                errors.append(str(error))
         if self.keep:
             (self.directory / "keep.json").write_text(json.dumps({"engine": self.engine, "containers": self.containers,
                 "pid": self.process.pid if self.process else None, "http_port": self.http_port}, indent=2))

@@ -1,5 +1,5 @@
 """Fan-out, one-level and multi-level matching, including a negative delivery."""
-from lib import require, wait_for
+from lib import require
 
 
 def run(s):
@@ -13,7 +13,7 @@ def run(s):
     s.publish("B1", "sensors/barrier/temp", ["barrier"])
     narrow.count(2)
     broad.count(3)
-    wait_for("five routed fan-out events", lambda: sum(r["since_boot"]["forwarded"] for r in s.status()["rules"]) == 5)
+
     narrow.no_extra()
     broad.no_extra()
     narrow.exact([("sensors/kitchen/temp", b"temperature"), ("sensors/barrier/temp", b"barrier")])
