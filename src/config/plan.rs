@@ -4,7 +4,7 @@ use super::{
     rules::Rule,
     throttle::{Queue, Throttle},
 };
-use crate::route::filter::{FilterError, TopicFilter};
+use crate::route::filter::{FilterError, TopicFilter, covers};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -25,7 +25,7 @@ pub struct Session {
     pub client_id: String,
     /// True for a connection dedicated to one rule reference.
     pub unique: bool,
-    /// Deduplicated, lexically sorted subscriptions, to be subscribed at `QoS` 2.
+    /// Lexically sorted covering subscriptions, with no subsumed member, at `QoS` 2.
     pub filters: BTreeSet<TopicFilter>,
     /// Rule indices receiving messages from this session.
     pub subscribe_rules: Vec<usize>,
@@ -183,6 +183,17 @@ impl Plan {
                 keys.push(identity);
             }
             bindings.push((keys, filter));
+        }
+        for session in sessions.values_mut() {
+            // Reduce subscriptions only: all rule bindings and matchers survive.
+            // Sorted traversal retains the lexical first of equivalent filters.
+            let filters = std::mem::take(&mut session.filters);
+            for filter in filters {
+                if !session.filters.iter().any(|other| covers(other, &filter)) {
+                    session.filters.retain(|other| !covers(&filter, other));
+                    session.filters.insert(filter);
+                }
+            }
         }
         let positions: BTreeMap<_, _> = sessions
             .keys()

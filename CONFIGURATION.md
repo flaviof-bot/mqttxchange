@@ -110,8 +110,12 @@ is not a guarantee that the graph is safe. No runtime loop counter exists yet.
 references share it. `unique: true` creates a separate session for each rule's in
 reference and each out reference (including two for an in/out self-reference);
 an unused unique broker creates none. Names that alias one endpoint retain
-separate sessions. Subscriptions are the sorted union of the input rules' filters;
-the transport will subscribe at QoS 2. Each direction has its own throttle/queue.
+separate sessions. Overlapping input filters are collapsed for subscription when
+one covers another; each rule still fires independently, even to the same destination.
+`--print-plan` shows this reduced set at QoS 2, not one subscription per rule.
+Overlaps where neither filter covers the other (such as `a/+` and `+/b`) remain;
+brokers delivering per matching subscription can still duplicate those arrivals.
+Each direction has its own throttle/queue.
 
 `--print-plan` shows every session's broker, endpoint, client id, filters,
 subscribe/publish rule indices and both-direction policies, plus rule bindings.

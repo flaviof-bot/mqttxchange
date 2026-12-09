@@ -84,6 +84,46 @@ fn shared_and_unique_sessions_resolve_each_reference() {
 }
 
 #[test]
+fn subscriptions_reduce_without_changing_rule_bindings() {
+    let cases: &[(&[&str], &[&str])] = &[
+        (&["sensors/#", "sensors/+/temp"], &["sensors/#"]),
+        (&["sensors/kitchen/temp", "sensors/+/temp", "sensors/#"], &["sensors/#"]),
+        (&["a/#", "b/+", "c"], &["a/#", "b/+", "c"]),
+        (&["a/+", "+/b"], &["+/b", "a/+"]),
+        (&["#", "$SYS/#", "$SYS/+"], &["#", "$SYS/#"]),
+        (&["+/#", "#"], &["#"]),
+        (&["/+/#", "/#"], &["/#"]),
+        (&["z/#", "+/x"], &["+/x", "z/#"]),
+        (&["a/+", "a/+/#"], &["a/+/#"]),
+    ];
+    for (filters, expected) in cases {
+        for reverse in [false, true] {
+            let mut rules: Vec<_> = filters.iter().map(|f| ("a", "b", *f, "")).collect();
+            if reverse {
+                rules.reverse();
+            }
+            let config = snapshot(false, &rules);
+            let plan = Plan::build(&config, "test").unwrap();
+            let session = &plan.sessions[plan.rules[0].input_session];
+            let actual: Vec<_> = session.filters.iter().map(|f| f.as_str()).collect();
+            assert_eq!(&actual, expected, "{filters:?}");
+            assert_eq!(session.subscribe_rules, (0..filters.len()).collect::<Vec<_>>());
+            for (rule, configured) in plan.rules.iter().zip(&config.rules) {
+                assert_eq!(rule.filter.as_str(), configured.topic);
+            }
+            assert!(plan.render().contains(&format!("filters={expected:?} subscribe_rules=")));
+        }
+    }
+    // Reduction must never cross a unique session boundary.
+    let config = snapshot(true, &[("a", "b", "sensors/#", ""), ("a", "b", "sensors/+/temp", "")]);
+    let plan = Plan::build(&config, "test").unwrap();
+    assert_ne!(plan.rules[0].input_session, plan.rules[1].input_session);
+    for rule in &plan.rules {
+        assert_eq!(plan.sessions[rule.input_session].filters.iter().collect::<Vec<_>>(), [&rule.filter]);
+    }
+}
+
+#[test]
 fn aliases_get_separate_sessions_and_one_endpoint() {
     let mut config = snapshot(false, &[("a", "b", "x", "site/")]);
     config.brokers[1].host = "BROKER-A.INVALID".into();
