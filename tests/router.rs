@@ -139,6 +139,66 @@ fn fanout_prefixes_nonmatches_and_per_rule_counters() {
     assert_eq!(router.stats().sessions[2].published, 1);
 }
 
+// Model the reported broker behavior: one source publish yields one delivery per
+// matching subscription. Calling receive() only once would pass before the fix.
+fn overlapping_subscription_delivery(same_destination: bool) {
+    let mut config = snapshot("", "", true);
+    config.rules[0].topic = "sensors/+/temp".into();
+    config.rules[1].topic = "sensors/#".into();
+    config.rules[1].prefix.clear();
+    config.rules[1].topic_prefix.clear();
+    if same_destination {
+        config.rules[1].output = config.rules[0].output.clone();
+    }
+    let (mut router, mut transports) = setup(&config);
+    let input = router.plan().rules[0].input_session;
+    let first = router.plan().rules[0].output_session;
+    let second = router.plan().rules[1].output_session;
+    let message = Message {
+        topic: "sensors/kitchen/temp".into(),
+        ..message(1)
+    };
+    let copies = router.plan().sessions[input]
+        .filters
+        .iter()
+        .filter(|filter| mqttxchange::route::matcher::matches(filter, &message.topic))
+        .count();
+    for id in 0..copies {
+        router.receive(input, id as u64, message.clone()).unwrap();
+        drive(&mut router, &mut transports);
+    }
+    let counts = [
+        transports[first].recorded().len(),
+        transports[second].recorded().len(),
+    ];
+    println!(
+        "same_destination={same_destination} ingress_copies={copies} destination_counts={counts:?}"
+    );
+    assert_eq!(counts, if same_destination { [2, 2] } else { [1, 1] });
+    assert_eq!(copies, 1);
+    for stats in &router.stats().rules {
+        assert_eq!((stats.matched, stats.forwarded), (1, 1));
+    }
+    // An identical legitimate second publish is NOT deduplicated by the router.
+    router.receive(input, 99, message).unwrap();
+    drive(&mut router, &mut transports);
+    for stats in &router.stats().rules {
+        assert_eq!((stats.matched, stats.forwarded), (2, 2));
+    }
+    assert_eq!(transports[first].recorded().len(), counts[0] * 2);
+    assert_eq!(transports[second].recorded().len(), counts[1] * 2);
+}
+
+#[test]
+fn overlapping_subscriptions_forward_once_per_rule() {
+    overlapping_subscription_delivery(false);
+}
+
+#[test]
+fn overlapping_subscriptions_same_destination_preserve_both_rules() {
+    overlapping_subscription_delivery(true);
+}
+
 #[test]
 fn retained_clear_table_and_qos_retain_fidelity() {
     for qos in [Qos::AtMostOnce, Qos::AtLeastOnce, Qos::ExactlyOnce] {

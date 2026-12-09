@@ -1,7 +1,7 @@
 //! MQTT tables and exhaustive small-language intersection checks.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use mqttxchange::route::{
-    filter::{TopicFilter, overlaps},
+    filter::{TopicFilter, covers, overlaps},
     matcher::matches,
 };
 
@@ -85,6 +85,71 @@ fn overlap_is_symmetric_and_exact_at_boundaries() {
         let b = b.parse().unwrap();
         assert_eq!(overlaps(&a, &b), expected, "{a:?} {b:?}");
         assert_eq!(overlaps(&b, &a), expected, "{b:?} {a:?}");
+    }
+}
+
+#[test]
+fn coverage_table_respects_lengths_literals_and_root_dollar() {
+    for (a, b, expected) in [
+        ("#", "a/+/c", true),
+        ("#", "+", true),
+        ("#", "#", true),
+        ("a/#", "a", true),
+        ("a/#", "a/b", true),
+        ("a/#", "a/b/c", true),
+        ("a/#", "a/#", true),
+        ("a/+", "a/b", true),
+        ("a/+", "a/b/c", false),
+        ("a/+", "a", false),
+        ("a/+/c", "a/b/c", true),
+        ("+/b", "a/+", false),
+        ("a/+", "+/b", false),
+        ("a/+", "a/+", true),
+        ("a/b", "a/b", true),
+        ("a", "a/#", false),
+        ("#", "$SYS/#", false),
+        ("#", "$SYS", false),
+        ("+", "$SYS", false),
+        ("+/+", "$SYS/+", false),
+        ("$SYS/#", "$SYS/+", true),
+        ("$SYS/#", "#", false),
+        ("a/+", "a/$SYS", true),
+        ("+/#", "#", true),
+        ("/+/#", "/#", true),
+        ("/#", "/+/#", true),
+        ("+/+/#", "/#", true),
+        ("+/+/#", "#", false),
+        ("a/?", "a/+", false),
+        ("a/+", "a/?", true),
+        ("a//+", "a//", true),
+        ("温度/+", "温度/室内", true),
+        ("A/#", "a/#", false),
+    ] {
+        assert_eq!(
+            covers(&a.parse().unwrap(), &b.parse().unwrap()),
+            expected,
+            "{a} covers {b}"
+        );
+    }
+}
+
+#[test]
+fn coverage_agrees_with_exhaustive_small_topic_languages() {
+    let mut filters: Vec<TopicFilter> = words(&["", "a", "$SYS", "+", "?"], 2)
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect();
+    filters
+        .extend(["#", "/#", "+/#", "a/#", "$SYS/#", "a/+/#", "/+/#"].map(|s| s.parse().unwrap()));
+    let topics = words(&["", "a", "$SYS", "?", "other"], 3);
+    for a in &filters {
+        for b in &filters {
+            let contained = topics
+                .iter()
+                .all(|topic| !matches(b, topic) || matches(a, topic));
+            assert_eq!(covers(a, b), contained, "{a:?} covers {b:?}");
+        }
     }
 }
 

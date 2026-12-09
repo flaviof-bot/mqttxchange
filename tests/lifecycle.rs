@@ -24,6 +24,8 @@ struct Observed {
     connects: usize,
     disconnects: usize,
     topics: Vec<String>,
+    subscriptions: Vec<String>,
+    unsubscriptions: Vec<String>,
 }
 struct Peer {
     port: u16,
@@ -63,8 +65,31 @@ impl Peer {
                         incoming = packet(&mut socket) => {
                             let Some((header, bytes)) = incoming else { break };
                             match header >> 4 {
-                                8 => { socket.write_all(&[0x90, 4, bytes[0], bytes[1], 0, 2]).await.unwrap(); }
-                                10 => { socket.write_all(&[0xb0, 4, bytes[0], bytes[1], 0, 0]).await.unwrap(); }
+                                8 | 10 => {
+                                    // Test peers receive no subscription properties.
+                                    assert_eq!(bytes[2], 0);
+                                    let mut cursor = 3;
+                                    let mut paths = Vec::new();
+                                    while cursor < bytes.len() {
+                                        let n = usize::from(u16::from_be_bytes([bytes[cursor], bytes[cursor + 1]]));
+                                        cursor += 2;
+                                        paths.push(String::from_utf8(bytes[cursor..cursor + n].to_vec()).unwrap());
+                                        cursor += n;
+                                        if header >> 4 == 8 {
+                                            assert_eq!(bytes[cursor] & 0x0b, 0x0a, "QoS 2 and retain-as-published");
+                                            cursor += 1;
+                                        }
+                                    }
+                                    let subscribing = header >> 4 == 8;
+                                    let mut reply = vec![if subscribing { 0x90 } else { 0xb0 }, u8::try_from(3 + paths.len()).unwrap(), bytes[0], bytes[1], 0];
+                                    reply.extend(vec![if subscribing { 2 } else { 0 }; paths.len()]);
+                                    {
+                                        let mut observed = state.lock().unwrap();
+                                        if subscribing { observed.subscriptions.extend(paths); }
+                                        else { observed.unsubscriptions.extend(paths); }
+                                    }
+                                    socket.write_all(&reply).await.unwrap();
+                                }
                                 3 => {
                                     let n = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
                                     state.lock().unwrap().topics.push(String::from_utf8(bytes[2..2+n].to_vec()).unwrap());
@@ -165,6 +190,55 @@ async fn setup() -> (Peer, Peer, Files, Runtime) {
     assert_eq!(b.topics(), ["test/0"]);
     assert_eq!(runtime.router().queued().len(), 4);
     (a, b, files, runtime)
+}
+
+#[tokio::test]
+async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
+    let a = Peer::new().await;
+    let b = Peer::new().await;
+    let files = Files::new(a.port, b.port);
+    let mut initial = (*files.snapshot()).clone();
+    let mut narrow = initial.rules[0].clone();
+    narrow.topic = "test/+".into();
+    initial.rules.push(narrow.clone());
+    let mut runtime = Runtime::from_snapshot(Arc::new(initial.clone()), "cover").unwrap();
+    drive(&mut runtime).await;
+    assert_eq!(a.observed.lock().unwrap().subscriptions, ["test/#"]);
+
+    // Removing the broad rule must restore the previously covered narrow one.
+    let mut next = initial.clone();
+    next.rules = vec![narrow];
+    runtime
+        .reload(Arc::new(next), Duration::from_millis(20))
+        .await
+        .unwrap();
+    drive(&mut runtime).await;
+    {
+        let observed = a.observed.lock().unwrap();
+        assert_eq!(observed.subscriptions, ["test/#", "test/+"]);
+        assert_eq!(observed.unsubscriptions, ["test/#"]);
+    }
+    // Reintroducing broad coverage removes the narrow wire subscription.
+    runtime
+        .reload(Arc::new(initial.clone()), Duration::from_millis(20))
+        .await
+        .unwrap();
+    drive(&mut runtime).await;
+    // A covered-only edit changes routing, not subscriptions or connections.
+    initial.rules[1].topic = "test/+/temp".into();
+    runtime
+        .reload(Arc::new(initial), Duration::from_millis(20))
+        .await
+        .unwrap();
+    drive(&mut runtime).await;
+    let observed = a.observed.lock().unwrap();
+    assert_eq!(observed.subscriptions, ["test/#", "test/+", "test/#"]);
+    assert_eq!(observed.unsubscriptions, ["test/#", "test/+"]);
+    assert_eq!((observed.connects, observed.disconnects), (1, 0));
+    assert_eq!(
+        runtime.router().plan().rules[1].filter.as_str(),
+        "test/+/temp"
+    );
 }
 
 #[tokio::test]

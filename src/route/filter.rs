@@ -1,4 +1,4 @@
-//! Validated MQTT filters and exact intersection of their topic languages.
+//! Validated MQTT filters, intersection and containment of their topic languages.
 use std::str::FromStr;
 
 /// A validated, UTF-8 MQTT subscription filter. Question marks are literal.
@@ -76,6 +76,41 @@ impl FromStr for TopicFilter {
 #[must_use]
 pub fn overlaps(a: &TopicFilter, b: &TopicFilter) -> bool {
     Pattern::new(a).intersection(&Pattern::new(b)).is_some()
+}
+
+/// Whether every nonempty concrete topic matching `b` also matches `a`.
+/// Root `+` and `#` exclude `$` topics; empty levels and zero-level `#` matter.
+#[must_use]
+pub fn covers(a: &TopicFilter, b: &TopicFilter) -> bool {
+    let a = Pattern::new(a);
+    let b = Pattern::new(b);
+    if a.no_dollar
+        && b.levels
+            .first()
+            .and_then(Option::as_ref)
+            .is_some_and(|level| level.starts_with('$'))
+    {
+        return false;
+    }
+    // A topic always has at least one level, and a lone empty level is not a
+    // topic. Thus # == +/# and /# == /+/# as languages of valid topics.
+    let minimum = |pattern: &Pattern| {
+        pattern.levels.len().max(
+            if pattern.levels.first().and_then(Option::as_deref) == Some("") {
+                2
+            } else {
+                1
+            },
+        )
+    };
+    if minimum(&a) > minimum(&b) || (!a.tail && (b.tail || a.levels.len() != b.levels.len())) {
+        return false;
+    }
+    a.levels.iter().enumerate().all(|(index, level)| {
+        level
+            .as_ref()
+            .is_none_or(|literal| b.levels.get(index).and_then(Option::as_ref) == Some(literal))
+    })
 }
 
 // A conjunction of literal/any levels, optional arbitrary suffix and the MQTT
