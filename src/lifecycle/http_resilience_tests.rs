@@ -36,7 +36,7 @@ async fn packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
 
 async fn status(path: &Path) -> String {
     let mut socket = UnixStream::connect(path).await.unwrap();
-    socket.write_all(b"status --json\n").await.unwrap();
+    socket.write_all(b"status\n").await.unwrap();
     let mut bytes = Vec::new();
     socket.read_to_end(&mut bytes).await.unwrap();
     String::from_utf8(bytes).unwrap()
