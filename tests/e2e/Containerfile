@@ -1,0 +1,8 @@
+FROM docker.io/library/rust:1-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --locked --release --features http-metrics
+FROM docker.io/library/debian:bookworm-slim
+COPY --from=build /src/target/release/mqttxchange /usr/local/bin/mqttxchange
+ENTRYPOINT ["/usr/local/bin/mqttxchange"]
