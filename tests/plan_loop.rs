@@ -7,6 +7,7 @@ use mqttxchange::config::{
     plan::Plan,
     rules::Rule,
 };
+use mqttxchange::route::filter::TopicFilter;
 use std::{collections::BTreeMap, fs, process::Command};
 
 type RuleSpec<'a> = (&'a str, &'a str, &'a str, &'a str);
@@ -108,7 +109,7 @@ fn subscriptions_reduce_without_changing_rule_bindings() {
             let config = snapshot(false, &rules);
             let plan = Plan::build(&config, "test").unwrap();
             let session = &plan.sessions[plan.rules[0].input_session];
-            let actual: Vec<_> = session.filters.iter().map(|f| f.as_str()).collect();
+            let actual: Vec<_> = session.filters.iter().map(TopicFilter::as_str).collect();
             assert_eq!(&actual, expected, "{filters:?}");
             assert_eq!(
                 session.subscribe_rules,
