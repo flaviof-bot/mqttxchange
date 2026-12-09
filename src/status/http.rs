@@ -21,6 +21,11 @@ pub struct Server {
     address: SocketAddr,
 }
 impl Server {
+    #[cfg(test)]
+    pub(crate) fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.task.abort_handle()
+    }
+
     /// Bind the explicitly requested address. No authentication or TLS is provided.
     /// # Errors
     /// Address unavailable or listener setup failure.

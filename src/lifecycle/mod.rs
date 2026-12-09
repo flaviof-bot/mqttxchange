@@ -1,5 +1,7 @@
 //! Unix signals and optional Linux service-manager notification.
 pub mod notify;
+#[cfg(all(test, unix, feature = "http-metrics"))]
+mod http_resilience_tests;
 use crate::{
     cli::CliError,
     config::{Snapshot, loopcheck::Limits},
@@ -67,6 +69,10 @@ pub async fn serve(
         Some(address) => Some(crate::status::http::Server::bind(address).await?),
         None => None,
     };
+    #[cfg(all(test, feature = "http-metrics"))]
+    http_resilience_tests::HTTP.with(|slot| {
+        *slot.borrow_mut() = http.as_ref().map(crate::status::http::Server::abort_handle);
+    });
     if let Some(history) = crate::status::load(&options.file())? {
         runtime.restore_history(history);
     }
