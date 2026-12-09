@@ -41,6 +41,7 @@ Build with `cargo build --locked --features http-metrics`. There is **no listene
 by default**, even in that build. Explicitly opt in with, for example,
 `--metrics-listen 127.0.0.1:9090`. The flag is unavailable without the feature.
 Offline check/probe/status commands do not bind it. A bind failure fails startup.
+After a successful bind, listener failure disables only HTTP: forwarding and Unix status continue, with the cause logged at error.
 The service integration currently requires Unix.
 
 The responder accepts HTTP/1.1 GET with one Host header and closes after one
@@ -74,6 +75,9 @@ Bodies and transfer encodings are rejected; unknown paths return 404, mutations
 405, malformed requests 400, oversized headers 431. Slow clients and excess
 connections are closed. HTTP request contents are never logged. Dropping the
 listener aborts its accept task and outstanding clients.
+Transient accept failures retry; descriptor exhaustion waits 100 ms between attempts.
+Accept warnings log on error-class changes, suppress repeats, and report the suppressed
+count on the next change, recovery, or terminal error.
 
 Tests exercise actual TCP responses and an actual service with an unavailable
 loopback broker. They also cover readiness transitions, removed sessions,

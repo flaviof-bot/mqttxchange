@@ -1,6 +1,6 @@
 //! Optional bounded HTTP/1.1 GET responder; no HTTP framework or cached health.
 use super::{By, Error, Report};
-use std::{fmt::Write, net::SocketAddr, sync::Arc, time::Duration};
+use std::{fmt::Write, io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -13,14 +13,80 @@ const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 const CONNECTIONS: usize = 16;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const STOPPED: (&str, &str) = ("503 Service Unavailable", "event loops stopped\n");
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+#[derive(Debug, PartialEq, Eq)]
+enum AcceptAction {
+    Retry,
+    Backoff,
+    Stop,
+}
+
+fn classify_accept(error: &io::Error) -> AcceptAction {
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(code) if code == rustix::io::Errno::MFILE.raw_os_error()
+            || code == rustix::io::Errno::NFILE.raw_os_error()
+    ) {
+        return AcceptAction::Backoff;
+    }
+    // Winsock WSAEMFILE (too many open sockets).
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(10024) {
+        return AcceptAction::Backoff;
+    }
+    match error.kind() {
+        io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::Interrupted
+        | io::ErrorKind::WouldBlock => AcceptAction::Retry,
+        _ => AcceptAction::Stop,
+    }
+}
+
+#[derive(Default)]
+struct AcceptFailures {
+    previous: Option<(io::ErrorKind, Option<i32>)>,
+    suppressed: u64,
+}
+impl AcceptFailures {
+    fn failed(&mut self, error: &io::Error) {
+        let key = (error.kind(), error.raw_os_error());
+        if self.previous == Some(key) {
+            self.suppressed = self.suppressed.saturating_add(1);
+        } else {
+            tracing::warn!(%error, suppressed = self.suppressed, "HTTP accept failed; retrying");
+            self.previous = Some(key);
+            self.suppressed = 0;
+        }
+    }
+
+    fn recovered(&mut self) {
+        if self.previous.take().is_some() {
+            tracing::info!(suppressed = self.suppressed, "HTTP accept recovered");
+            self.suppressed = 0;
+        }
+    }
+}
+
+struct ListenerFailure {
+    error: io::Error,
+    suppressed: u64,
+}
 
 /// Listener owner. Drop closes the listener and cancels every client.
 pub struct Server {
-    task: JoinHandle<()>,
+    task: JoinHandle<ListenerFailure>,
     requests: mpsc::Receiver<oneshot::Sender<Report>>,
     address: SocketAddr,
 }
 impl Server {
+    #[cfg(test)]
+    pub(crate) fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.task.abort_handle()
+    }
+
     /// Bind the explicitly requested address. No authentication or TLS is provided.
     /// # Errors
     /// Address unavailable or listener setup failure.
@@ -31,10 +97,29 @@ impl Server {
         let task = tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(CONNECTIONS));
             let mut children = JoinSet::new();
+            let mut failures = AcceptFailures::default();
             loop {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        let Ok((stream, _)) = accepted else { break };
+                        let (stream, _) = match accepted {
+                            Ok(accepted) => {
+                                failures.recovered();
+                                accepted
+                            }
+                            Err(error) => {
+                                let action = classify_accept(&error);
+                                if action == AcceptAction::Stop {
+                                    return ListenerFailure { error, suppressed: failures.suppressed };
+                                }
+                                failures.failed(&error);
+                                if action == AcceptAction::Backoff {
+                                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                                } else {
+                                    tokio::task::yield_now().await;
+                                }
+                                continue;
+                            }
+                        };
                         let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                         let send = send.clone();
                         children.spawn(async move {
@@ -64,7 +149,22 @@ impl Server {
     pub async fn next(&mut self) -> Option<oneshot::Sender<Report>> {
         self.requests.recv().await
     }
+
+    // Called only after the request channel closes. Join also covers cancellation
+    // and panic, where the accept loop cannot itself report its terminal cause.
+    pub(crate) async fn log_failure(&mut self) {
+        let (cause, suppressed) = match (&mut self.task).await {
+            Ok(failure) => (failure.error.to_string(), failure.suppressed),
+            Err(error) if error.is_cancelled() => ("listener task cancelled".to_owned(), 0),
+            Err(_) => ("listener task panicked".to_owned(), 0),
+        };
+        tracing::error!(%cause, suppressed, "HTTP listener stopped; endpoint disabled, forwarding continues");
+    }
 }
+
+#[cfg(test)]
+#[path = "http_tests.rs"]
+mod tests;
 impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort();
