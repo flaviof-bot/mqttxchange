@@ -49,7 +49,7 @@ def free_port():
 
 
 class Subscriber:
-    """Capture hex payloads and publisher-side client timestamps; SUBACK is a barrier."""
+    """Capture hex payloads and subscriber-side timestamps; SUBACK is a barrier."""
     def __init__(self, stack, broker, topic, name):
         self.stack = stack
         self.name = name
@@ -59,7 +59,7 @@ class Subscriber:
         self.raw = (stack.directory / f"{name}.log").open("w")
         argv = [stack.engine, "exec", "-t", stack.client, "mosquitto_sub", "-h", "127.0.0.1",
                 "-p", str(stack.ports[broker])] + [
-            "-t", topic, "-q", "1", "-d", "-F", "@%U\t%t\t%x", "-W", "270"]
+            "-t", topic, "-q", "1", "-d", "-F", "MSG:%U\t%t\t%x", "-W", "270"]
         self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, bufsize=1, stdin=subprocess.DEVNULL)
         stack.subscribers.append(self)
@@ -77,8 +77,8 @@ class Subscriber:
             self.raw.flush()
             if "received SUBACK" in line:
                 self.ready.set()
-            if line.startswith("@"):
-                timestamp, topic, payload = line[1:].rstrip("\r\n").split("\t", 2)
+            if line.startswith("MSG:"):
+                timestamp, topic, payload = line[4:].rstrip("\r\n").split("\t", 2)
                 with self.changed:
                     self.rows.append((float(timestamp), topic, bytes.fromhex(payload)))
                     self.changed.notify_all()
