@@ -1,0 +1,2 @@
+# Python scenario/helper imports, never source artifacts.
+__pycache__/
