@@ -21,6 +21,12 @@ thread_local! {
     pub(super) static HTTP: RefCell<Option<AbortHandle>> = const { RefCell::new(None) };
 }
 
+pub(super) fn register(server: Option<&crate::status::http::Server>) {
+    HTTP.with(|slot| {
+        *slot.borrow_mut() = server.map(crate::status::http::Server::abort_handle);
+    });
+}
+
 async fn packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
     let header = stream.read_u8().await.unwrap();
     let mut length = 0usize;

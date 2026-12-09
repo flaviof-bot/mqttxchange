@@ -70,9 +70,7 @@ pub async fn serve(
         None => None,
     };
     #[cfg(all(test, feature = "http-metrics"))]
-    http_resilience_tests::HTTP.with(|slot| {
-        *slot.borrow_mut() = http.as_ref().map(crate::status::http::Server::abort_handle);
-    });
+    http_resilience_tests::register(http.as_ref());
     if let Some(history) = crate::status::load(&options.file())? {
         runtime.restore_history(history);
     }
