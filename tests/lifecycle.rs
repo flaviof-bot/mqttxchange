@@ -208,7 +208,10 @@ async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
     // Removing the broad rule must restore the previously covered narrow one.
     let mut next = initial.clone();
     next.rules = vec![narrow];
-    runtime.reload(Arc::new(next), Duration::from_millis(20)).await.unwrap();
+    runtime
+        .reload(Arc::new(next), Duration::from_millis(20))
+        .await
+        .unwrap();
     drive(&mut runtime).await;
     {
         let observed = a.observed.lock().unwrap();
@@ -216,17 +219,26 @@ async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
         assert_eq!(observed.unsubscriptions, ["test/#"]);
     }
     // Reintroducing broad coverage removes the narrow wire subscription.
-    runtime.reload(Arc::new(initial.clone()), Duration::from_millis(20)).await.unwrap();
+    runtime
+        .reload(Arc::new(initial.clone()), Duration::from_millis(20))
+        .await
+        .unwrap();
     drive(&mut runtime).await;
     // A covered-only edit changes routing, not subscriptions or connections.
     initial.rules[1].topic = "test/+/temp".into();
-    runtime.reload(Arc::new(initial), Duration::from_millis(20)).await.unwrap();
+    runtime
+        .reload(Arc::new(initial), Duration::from_millis(20))
+        .await
+        .unwrap();
     drive(&mut runtime).await;
     let observed = a.observed.lock().unwrap();
     assert_eq!(observed.subscriptions, ["test/#", "test/+", "test/#"]);
     assert_eq!(observed.unsubscriptions, ["test/#", "test/+"]);
     assert_eq!((observed.connects, observed.disconnects), (1, 0));
-    assert_eq!(runtime.router().plan().rules[1].filter.as_str(), "test/+/temp");
+    assert_eq!(
+        runtime.router().plan().rules[1].filter.as_str(),
+        "test/+/temp"
+    );
 }
 
 #[tokio::test]

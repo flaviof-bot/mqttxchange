@@ -171,7 +171,9 @@ fn overlapping_subscription_delivery(same_destination: bool) {
         transports[first].recorded().len(),
         transports[second].recorded().len(),
     ];
-    println!("same_destination={same_destination} ingress_copies={copies} destination_counts={counts:?}");
+    println!(
+        "same_destination={same_destination} ingress_copies={copies} destination_counts={counts:?}"
+    );
     assert_eq!(counts, if same_destination { [2, 2] } else { [1, 1] });
     assert_eq!(copies, 1);
     for stats in &router.stats().rules {

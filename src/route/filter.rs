@@ -103,9 +103,7 @@ pub fn covers(a: &TopicFilter, b: &TopicFilter) -> bool {
             },
         )
     };
-    if minimum(&a) > minimum(&b)
-        || (!a.tail && (b.tail || a.levels.len() != b.levels.len()))
-    {
+    if minimum(&a) > minimum(&b) || (!a.tail && (b.tail || a.levels.len() != b.levels.len())) {
         return false;
     }
     a.levels.iter().enumerate().all(|(index, level)| {

@@ -125,7 +125,11 @@ fn coverage_table_respects_lengths_literals_and_root_dollar() {
         ("温度/+", "温度/室内", true),
         ("A/#", "a/#", false),
     ] {
-        assert_eq!(covers(&a.parse().unwrap(), &b.parse().unwrap()), expected, "{a} covers {b}");
+        assert_eq!(
+            covers(&a.parse().unwrap(), &b.parse().unwrap()),
+            expected,
+            "{a} covers {b}"
+        );
     }
 }
 
@@ -136,11 +140,14 @@ fn coverage_agrees_with_exhaustive_small_topic_languages() {
         .filter(|s| !s.is_empty())
         .map(|s| s.parse().unwrap())
         .collect();
-    filters.extend(["#", "/#", "+/#", "a/#", "$SYS/#", "a/+/#", "/+/#"].map(|s| s.parse().unwrap()));
+    filters
+        .extend(["#", "/#", "+/#", "a/#", "$SYS/#", "a/+/#", "/+/#"].map(|s| s.parse().unwrap()));
     let topics = words(&["", "a", "$SYS", "?", "other"], 3);
     for a in &filters {
         for b in &filters {
-            let contained = topics.iter().all(|topic| !matches(b, topic) || matches(a, topic));
+            let contained = topics
+                .iter()
+                .all(|topic| !matches(b, topic) || matches(a, topic));
             assert_eq!(covers(a, b), contained, "{a:?} covers {b:?}");
         }
     }

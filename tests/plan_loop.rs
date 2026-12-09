@@ -87,7 +87,10 @@ fn shared_and_unique_sessions_resolve_each_reference() {
 fn subscriptions_reduce_without_changing_rule_bindings() {
     let cases: &[(&[&str], &[&str])] = &[
         (&["sensors/#", "sensors/+/temp"], &["sensors/#"]),
-        (&["sensors/kitchen/temp", "sensors/+/temp", "sensors/#"], &["sensors/#"]),
+        (
+            &["sensors/kitchen/temp", "sensors/+/temp", "sensors/#"],
+            &["sensors/#"],
+        ),
         (&["a/#", "b/+", "c"], &["a/#", "b/+", "c"]),
         (&["a/+", "+/b"], &["+/b", "a/+"]),
         (&["#", "$SYS/#", "$SYS/+"], &["#", "$SYS/#"]),
@@ -107,19 +110,37 @@ fn subscriptions_reduce_without_changing_rule_bindings() {
             let session = &plan.sessions[plan.rules[0].input_session];
             let actual: Vec<_> = session.filters.iter().map(|f| f.as_str()).collect();
             assert_eq!(&actual, expected, "{filters:?}");
-            assert_eq!(session.subscribe_rules, (0..filters.len()).collect::<Vec<_>>());
+            assert_eq!(
+                session.subscribe_rules,
+                (0..filters.len()).collect::<Vec<_>>()
+            );
             for (rule, configured) in plan.rules.iter().zip(&config.rules) {
                 assert_eq!(rule.filter.as_str(), configured.topic);
             }
-            assert!(plan.render().contains(&format!("filters={expected:?} subscribe_rules=")));
+            assert!(
+                plan.render()
+                    .contains(&format!("filters={expected:?} subscribe_rules="))
+            );
         }
     }
     // Reduction must never cross a unique session boundary.
-    let config = snapshot(true, &[("a", "b", "sensors/#", ""), ("a", "b", "sensors/+/temp", "")]);
+    let config = snapshot(
+        true,
+        &[
+            ("a", "b", "sensors/#", ""),
+            ("a", "b", "sensors/+/temp", ""),
+        ],
+    );
     let plan = Plan::build(&config, "test").unwrap();
     assert_ne!(plan.rules[0].input_session, plan.rules[1].input_session);
     for rule in &plan.rules {
-        assert_eq!(plan.sessions[rule.input_session].filters.iter().collect::<Vec<_>>(), [&rule.filter]);
+        assert_eq!(
+            plan.sessions[rule.input_session]
+                .filters
+                .iter()
+                .collect::<Vec<_>>(),
+            [&rule.filter]
+        );
     }
 }
 
