@@ -1,5 +1,10 @@
 //! In-process integration: the real serve loop, Unix socket and MQTT TCP sessions.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 use super::*;
 use std::cell::RefCell;
 use tokio::{
@@ -9,11 +14,17 @@ use tokio::{
     task::AbortHandle,
 };
 #[path = "../../tests/support/log_capture.rs"]
-mod log_capture;
+pub(crate) mod log_capture;
 
 thread_local! {
     // Only test builds expose the accept task; production has no kill switch.
     pub(super) static HTTP: RefCell<Option<AbortHandle>> = const { RefCell::new(None) };
+}
+
+pub(super) fn register(server: Option<&crate::status::http::Server>) {
+    HTTP.with(|slot| {
+        *slot.borrow_mut() = server.map(crate::status::http::Server::abort_handle);
+    });
 }
 
 async fn packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
@@ -59,7 +70,11 @@ async fn aborted_http_listener_preserves_status_and_forwarding() {
         ),
     )
     .unwrap();
-    std::fs::write(&rules, "- in: source\n  out: destination\n  topic: test/#\n").unwrap();
+    std::fs::write(
+        &rules,
+        "- in: source\n  out: destination\n  topic: test/#\n",
+    )
+    .unwrap();
     let mut runtime = Runtime::from_snapshot(
         Arc::new(Snapshot::load(&brokers, &rules).unwrap()),
         "http-resilience",
@@ -88,7 +103,7 @@ async fn aborted_http_listener_preserves_status_and_forwarding() {
         let (header, subscribe) = packet(&mut stream).await;
         assert_eq!(header, 0x82);
         stream
-            .write_all(&[0x90, 4, subscribe[0], subscribe[1], 0, 0])
+            .write_all(&[0x90, 4, subscribe[0], subscribe[1], 0, 2])
             .await
             .unwrap();
         receive.await.unwrap();
