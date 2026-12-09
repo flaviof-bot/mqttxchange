@@ -57,10 +57,12 @@ class Subscriber:
         self.ready = threading.Event()
         self.changed = threading.Condition()
         self.raw = (stack.directory / f"{name}.log").open("w")
-        argv = stack.client_command("mosquitto_sub", broker) + [
+        argv = [stack.engine, "exec", "-t", stack.client, "mosquitto_sub", "-h", "127.0.0.1",
+                "-p", str(stack.ports[broker])] + [
             "-t", topic, "-q", "1", "-d", "-F", "@%U\t%t\t%x", "-W", "270"]
         self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, bufsize=1)
+                                        text=True, bufsize=1, stdin=subprocess.DEVNULL)
+        stack.subscribers.append(self)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         wait_for(f"{name} SUBACK", self._ready, 10)
@@ -76,7 +78,7 @@ class Subscriber:
             if "received SUBACK" in line:
                 self.ready.set()
             if line.startswith("@"):
-                timestamp, topic, payload = line[1:].rstrip("\n").split("\t", 2)
+                timestamp, topic, payload = line[1:].rstrip("\r\n").split("\t", 2)
                 with self.changed:
                     self.rows.append((float(timestamp), topic, bytes.fromhex(payload)))
                     self.changed.notify_all()
@@ -138,7 +140,7 @@ class Stack:
     def add_container(self, name, *args):
         # Register before run: timeout/interrupt may follow actual daemon creation.
         self.containers.append(name)
-        self.engine_command("run", "-d", "--name", name, "--network", "host", *args)
+        self.engine_command("run", "-d", "--name", name, "--stop-timeout", "1", "--network", "host", *args)
 
     def setup(self, count, rules, policies=None):
         policies = policies or {}
@@ -186,7 +188,6 @@ class Stack:
 
     def subscribe(self, broker, topic="#", name=None):
         sub = Subscriber(self, broker, topic, name or broker)
-        self.subscribers.append(sub)
         return sub
 
     def http(self, path):
@@ -271,6 +272,8 @@ class Stack:
                 (self.directory / f"{name}.log").write_text(result.stdout + result.stderr)
             except Exception as error:
                 errors.append(str(error))
+        for sub in self.subscribers:
+            sub.close()
         if self.keep:
             (self.directory / "keep.json").write_text(json.dumps({"engine": self.engine, "containers": self.containers,
                 "pid": self.process.pid if self.process else None, "http_port": self.http_port}, indent=2))
@@ -283,8 +286,7 @@ class Stack:
                 except subprocess.TimeoutExpired:
                     self.process.kill()
                     self.process.wait(timeout=3)
-            for sub in self.subscribers:
-                sub.close()
+
             for name in reversed(self.containers):
                 try:
                     self.engine_command("rm", "-f", name, timeout=10)
@@ -306,8 +308,8 @@ def transcript(topic, values):
 
 def single_rule_counts(stack, forwarded, drops):
     report = stack.cli_status()
-    # status --json wraps the raw report alongside presentation rows and totals.
-    raw = report.get("report", report)
+    require(report["source"] == "live", "status fell back to a stale snapshot")
+    raw = report
     require(len(raw["rules"]) == 1, "expected exactly one rule row")
     counts = raw["rules"][0]["since_boot"]
     require(counts["forwarded"] == forwarded, f"status forwarded: {counts}")
