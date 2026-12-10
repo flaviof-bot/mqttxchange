@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 
 import socket
 import subprocess
@@ -29,7 +30,11 @@ def command(argv, timeout=30, check=True, visible=False, **kwargs):
     if visible:
         print(result.stdout + result.stderr, end="", flush=True)
     if check and result.returncode:
-        raise AssertionError(f"command failed ({result.returncode}): {argv}\n{result.stdout}{result.stderr}")
+        message = f"command failed ({result.returncode}): {argv}\n{result.stdout}{result.stderr}"
+        for index, arg in enumerate(argv[:-1]):
+            if arg == "-P":
+                message = message.replace(str(argv[index + 1]), "[REDACTED]")
+        raise AssertionError(message)
     return result
 
 
@@ -61,9 +66,10 @@ class Subscriber:
         self.ready = threading.Event()
         self.changed = threading.Condition()
         self.raw = (stack.directory / f"{name}.log").open("w")
-        argv = [stack.engine, "exec", "-t", stack.client, "mosquitto_sub", "-h", "127.0.0.1",
-                "-p", str(stack.ports[broker])] + [
-            "-t", topic, "-q", "1", "-d", "-F", "MSG:%U\t%t\t%x", "-W", "270"]
+        argv = stack.client_command("mosquitto_sub", broker)
+        argv[2] = "-t"  # PTY flushes the SUBACK debug line.
+        argv += ["-t", topic, "-q", "1", "-d", "-F", "MSG:%U\t%t\t%x",
+                 "-W", str(stack.subscriber_budget)]
         self.process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, bufsize=1, stdin=subprocess.DEVNULL)
         stack.subscribers.append(self)
@@ -72,8 +78,13 @@ class Subscriber:
         wait_for(f"{name} SUBACK", self._ready, 10)
 
     def _ready(self):
-        require(self.process.poll() is None, f"subscriber {self.name} exited before SUBACK")
+        self.alive("before SUBACK")
         return self.ready.is_set()
+
+    def alive(self, phase):
+        code = self.process.poll()
+        require(code is None, f"subscriber {self.name} EARLY EXIT rc={code} {phase}; "
+                f"client lifetime bound={self.stack.subscriber_budget}s; inspect {self.name}.log")
 
     def _read(self):
         assert self.process.stdout is not None
@@ -94,7 +105,7 @@ class Subscriber:
     def count(self, count, timeout=15):
         def arrived():
             require(not self.errors, str(self.errors))
-            require(self.process.poll() is None, f"subscriber {self.name} exited")
+            self.alive("while waiting for deliveries")
             return len(self.rows) >= count
         wait_for(f"{self.name}: {count} messages (currently {len(self.rows)})", arrived, timeout)
 
@@ -104,12 +115,13 @@ class Subscriber:
         require(actual == expected, f"{self.name} exact transcript: expected {expected!r}, got {actual!r}")
 
     def no_extra(self, duration=0.3):
-        # A bounded negative observation, NOT a readiness/delivery sleep.
+        # Extra check only: callers first account for matched/forwarded/drop
+        # counters. A quiet pipe alone is never proof of absence on a loaded host.
         with self.changed:
             count = len(self.rows)
             extra = self.changed.wait_for(lambda: len(self.rows) != count, timeout=duration)
         require(not extra, f"{self.name}: unexpected extra delivery: {self.rows[count:]!r}")
-        require(self.process.poll() is None, f"subscriber {self.name} exited during observation")
+        self.alive("during extra-delivery observation")
 
     def close(self):
         if self.process.poll() is None:
@@ -143,6 +155,9 @@ class Stack:
         self.monitor_errors = []
         self.samples = []
         self.client = self.prefix + "-client"
+        self.subscriber_budget = 480  # Explicit early-exit diagnostic even under --keep.
+        self.password = None
+        self.generation = 0
 
     def engine_command(self, *args, **kwargs):
         return command([self.engine, *args], **kwargs)
@@ -152,8 +167,16 @@ class Stack:
         self.containers.append(name)
         self.engine_command("run", "-d", "--name", name, "--stop-timeout", "1", "--network", "host", *args)
 
-    def setup(self, count, rules, policies=None, extra_args=()):
+    def setup(self, count, rules, policies=None, extra_args=(), auth=False, log_level="info"):
         policies = policies or {}
+        if auth:
+            self.password = secrets.token_hex(24)
+            # Runtime-only credential; do not let subprocess errors print its argv.
+            result = self.engine_command("run", "--rm", "--entrypoint", "mosquitto_passwd",
+                "-v", f"{self.directory}:/fixtures:Z", self.broker_image,
+                "-b", "-c", "/fixtures/passwords", "fixture", self.password, check=False)
+            require(result.returncode == 0, "runtime password-file generation failed")
+            (self.directory / "passwords").chmod(0o644)
         configs = []
         for number in range(1, count + 1):
             broker = f"B{number}"
@@ -162,9 +185,13 @@ class Stack:
             name = self.prefix + "-" + broker.lower()
             self.brokers[broker] = name
             config = self.directory / f"{broker}.conf"
-            config.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\npersistence false\nlog_type all\n")
-            self.add_container(name, "-v", f"{config}:/mosquitto/config/mosquitto.conf:ro,Z", self.broker_image)
-            configs.append(dict(name=broker, host="127.0.0.1", port=port, **policies.get(broker, {})))
+            security = "allow_anonymous false\npassword_file /fixtures/passwords\n" if auth else "allow_anonymous true\n"
+            config.write_text(f"listener {port} 127.0.0.1\n{security}persistence false\nlog_type all\n")
+            self.add_container(name, "-v", f"{config}:/mosquitto/config/mosquitto.conf:ro,z",
+                               "-v", f"{self.directory}:/fixtures:ro,z", self.broker_image)
+            credentials = {"username": "fixture", "password": self.password} if auth else {}
+            configs.append(dict(name=broker, host="127.0.0.1", port=port,
+                                **credentials, **policies.get(broker, {})))
         self.add_container(self.client, "--entrypoint", "tail", self.broker_image, "-f", "/dev/null")
         for broker in self.brokers:
             wait_for(f"{broker} MQTT accepts QoS1 publication", lambda b=broker:
@@ -176,16 +203,38 @@ class Stack:
         runtime.mkdir(mode=0o750)
         args = ["--brokers", str(self.directory / "brokers.yaml"), "--rules", str(self.directory / "rules.yaml"),
                 "--status-socket", str(runtime / "status.sock"), "--metrics-listen", f"127.0.0.1:{self.http_port}",
-                "--client-id-prefix", self.prefix, "--log-level", "info", "--drain-timeout", "1s",
+                "--client-id-prefix", self.prefix, "--log-level", log_level, "--drain-timeout", "1s",
                 *extra_args]
+        self.app_args = args
+        self.start_app()
+        wait_for("mqttxchange /readyz=200 (http-metrics is required)", lambda: self.http("/readyz")[0] == 200, 20)
+        self.wait_subscriptions(rules, policies)
+        require(self.http("/healthz")[0] == 200, "startup healthz != 200")
+
+    def start_app(self):
+        self.generation += 1
         if self.binary:
             self.process_log = (self.directory / "mqttxchange.log").open("w")
-            self.process = subprocess.Popen([self.binary, *args], stdout=self.process_log, stderr=subprocess.STDOUT,
-                                            stdin=subprocess.DEVNULL, start_new_session=True)
+            self.process = subprocess.Popen([self.binary, *self.app_args], stdout=self.process_log,
+                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         else:
-            self.app_container = self.prefix + "-app"
-            self.add_container(self.app_container, "-v", f"{self.directory}:{self.directory}:Z", self.image, *args)
-        wait_for("mqttxchange /readyz=200 (http-metrics is required)", lambda: self.http("/readyz")[0] == 200, 20)
+            self.app_container = self.prefix + f"-app-{self.generation}"
+            self.add_container(self.app_container, "-v", f"{self.directory}:{self.directory}:z",
+                               self.image, *self.app_args)
+
+    def stop_app(self):
+        if self.binary:
+            self.process.terminate()
+            require(self.process.wait(timeout=10) == 0, "bridge shutdown failed")
+            self.process_log.close()
+        else:
+            self.engine_command("stop", "--time", "10", self.app_container)
+            require(self.engine_command("inspect", "--format", "{{.State.ExitCode}}",
+                    self.app_container).stdout.strip() == "0", "bridge shutdown failed")
+        (self.directory / f"app-{self.generation}.log").write_text(self.log())
+
+    def wait_subscriptions(self, rules, policies=None):
+        policies = policies or {}
         # /readyz proves connection, not SUBACK. Every ingress session must admit
         # publishes before a scenario can send traffic; output-only logs cannot count.
         expected = {}
@@ -198,16 +247,21 @@ class Stack:
             for line in self.log().splitlines():
                 if "subscriptions acknowledged; publish admission enabled" not in line:
                     continue
-                match = re.search(r"\bbroker=(\S+) session=(\S+)", line)
-                if match and match[1] in acknowledged:
-                    acknowledged[match[1]].add(match[2])
+                if line.startswith("{"):
+                    fields = json.loads(line).get("fields", {})
+                    broker, session = fields.get("broker"), fields.get("session")
+                else:
+                    match = re.search(r"\bbroker=(\S+) session=(\S+)", line)
+                    broker, session = (match[1], match[2]) if match else (None, None)
+                if broker in acknowledged and session:
+                    acknowledged[broker].add(session)
             return all(len(acknowledged[broker]) >= count for broker, count in expected.items())
 
         wait_for(f"bridge subscriptions acknowledged ({expected})", subscriptions_acknowledged, 20)
-        require(self.http("/healthz")[0] == 200, "startup healthz != 200")
 
     def client_command(self, tool, broker):
-        return [self.engine, "exec", "-i", self.client, tool, "-h", "127.0.0.1", "-p", str(self.ports[broker])]
+        return [self.engine, "exec", "-i", self.client, tool, "-h", "127.0.0.1", "-p", str(self.ports[broker])] + (
+            ["-u", "fixture", "-P", self.password] if self.password else [])
 
     def publish(self, broker, topic, payloads):
         values = [str(value) for value in payloads]
@@ -237,7 +291,9 @@ class Stack:
 
     def cli_status(self):
         args = ["--status-socket", str(self.directory / "runtime/status.sock"), "status", "--json"]
-        argv = [self.binary, *args] if self.binary else [self.engine, "exec", self.app_container, "mqttxchange", *args]
+        # A separate CLI also works while the service is stopped (snapshot fallback).
+        argv = [self.binary, *args] if self.binary else [self.engine, "run", "--rm",
+            "-v", f"{self.directory}:{self.directory}:z", self.image, *args]
         result = json.loads(command(argv).stdout)
         (self.directory / "cli-status.json").write_text(json.dumps(result, indent=2))
         return result
@@ -350,3 +406,31 @@ def single_rule_counts(stack, forwarded, drops):
     require(stack.metric("mqttxchange_rule_forwarded_total") == forwarded, "metrics forwarded mismatch")
     require(stack.metric("mqttxchange_rule_dropped_queue_full_total") == drops, "metrics drops mismatch")
     return counts
+
+
+def rule_counts(stack, expected):
+    """Closed-workload counts keyed by (input, output, topic).
+
+    Values are (matched, forwarded, dropped). Wait until every input was routed
+    and every admitted item sent or dropped, then check equality. A subscriber
+    quiet window cannot override this oracle.
+    """
+    def accounted():
+        report = stack.cli_status()
+        require(report["source"] == "live", "counter oracle requires live status")
+        rows = {(r["label"]["input"], r["label"]["output"], r["label"]["topic"]):
+                r["since_boot"] for r in report["rules"]}
+        require(rows.keys() == expected.keys(), "unexpected rule identities")
+        if any(rows[key]["matched"] < values[0] or
+               rows[key]["forwarded"] + rows[key]["dropped_queue_full"] < values[0]
+               for key, values in expected.items()):
+            return False
+        for key, values in expected.items():
+            actual = tuple(rows[key][field] for field in ("matched", "forwarded", "dropped_queue_full"))
+            require(actual == values, f"rule {key}: expected {values}, got {actual}")
+        return report
+    report = wait_for("all published inputs accounted by rule counters", accounted)
+    for field in ("matched", "forwarded", "throttled_delayed", "dropped_queue_full"):
+        require(stack.metric(f"mqttxchange_rule_{field}_total") ==
+                sum(r["all_time"][field] for r in report["rules"]), f"metrics disagree: {field}")
+    return report

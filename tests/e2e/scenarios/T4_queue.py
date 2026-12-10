@@ -1,6 +1,6 @@
 """Keep newest three at 1/5s: predetermined survivors, exact drops and timestamps."""
 import time
-from lib import chain, require, single_rule_counts, transcript, wait_for
+from lib import chain, require, rule_counts, single_rule_counts, transcript, wait_for
 
 EXPECTED = [1, 18, 19, 20, 21, 22, 23]
 
@@ -27,6 +27,7 @@ def run(s):
     after = int(time.time() * 1000)
     s.publish("B1", "test/data", range(21, 24))
     sub.count(7, timeout=20)
+    rule_counts(s, {("B1", "B2", "test/data"): (23, 7, 16)})
     sub.no_extra()
     sub.exact(transcript("test/data", EXPECTED))
     counts = single_rule_counts(s, forwarded=len(EXPECTED), drops=16)

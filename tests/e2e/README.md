@@ -103,6 +103,32 @@ watchdog still applies. Four total cycles exercise recovery against a real broke
 the 50-cycle no-leak proof belongs to the reconnect unit test. A timeout must be
 reported, not hidden by rerunning, restarting the app, or changing its backoff.
 
+## C11b checkpoint: status, logs, and counter authority
+
+T12 runs authenticated fan-out traffic with one congested destination. It compares
+exact subscriber transcripts to live socket counters and Prometheus metrics,
+checks TOTAL against row sums, and verifies snapshot/restart all-time totals. It
+then disables HTTP and inspects the application's Linux socket inodes to prove
+there are no TCP listeners; checks Unix permissions; rejects unknown/oversized
+requests; checks every response for the runtime password; and forwards new traffic
+after those requests. The initial opt-in HTTP listener is explicitly accounted for.
+
+T13 runs authenticated traffic at info, debug and trace. Clean shutdown closes
+each log before assertions: no per-message events at info, exactly one ingress
+and egress event per message at debug/trace, payloads only at trace, and no generated
+password in the complete log at any level. Subscription barriers accept both text
+and JSON lifecycle logs. Runtime passwords/configs remain in the private artifacts
+directory and must never be uploaded or committed.
+
+T1-T5 now check exact matched/forwarded/drop counters before their supplemental
+quiet-window checks. `rule_counts` also compares all-time rule totals to metrics.
+Subscriber exit errors explicitly report EARLY EXIT, return code, phase, lifetime
+bound (480 seconds), and log path rather than disguising expiration as lost traffic.
+`python3 tests/e2e/check-audits.py` exercises these regressions using test doubles.
+
+This checkpoint does not implement T6-T11 (including T10b) or best-effort T14.
+T8b is separately owned; the diagnostic below remains outside discovery.
+
 ## Single-seed loop diagnostic (not full T8b acceptance)
 
 ```sh

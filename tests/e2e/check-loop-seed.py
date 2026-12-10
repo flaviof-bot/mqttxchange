@@ -9,6 +9,7 @@ Linux host-binary mode only; all MQTT clients still run in the client container.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import tempfile
@@ -16,6 +17,13 @@ import threading
 import time
 
 from lib import Stack, command, require
+
+
+def loop_warnings(text):
+    """Only WARN events, never INFO counter snapshots mentioning the field."""
+    return [line for line in text.splitlines()
+            if re.search(r"\bWARN\b", line) and
+            re.search(r"\bsuspected(?:_| )loop\b", line, re.IGNORECASE)]
 
 
 def resources(pid):
@@ -84,8 +92,7 @@ def observe(stack, retained):
     final = stack.cli_status()
     (stack.directory / "loop-samples.json").write_text(json.dumps(samples, indent=2))
     (stack.directory / "loop-final.json").write_text(json.dumps(final, indent=2))
-    warnings = [line for line in stack.log().splitlines() if "suspected loop" in line.lower()
-                or "suspected_loop" in line.lower()]
+    warnings = loop_warnings(stack.log())
     stop = time.monotonic()
     stack.process.terminate()
     # Configured drain is 1s; allow 1s for OS scheduling and process exit.

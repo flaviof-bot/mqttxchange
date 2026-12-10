@@ -1,5 +1,5 @@
 """Fan-out, one-level and multi-level matching, including a negative delivery."""
-from lib import require
+from lib import require, rule_counts
 
 
 def run(s):
@@ -13,6 +13,8 @@ def run(s):
     s.publish("B1", "sensors/barrier/temp", ["barrier"])
     narrow.count(2)
     broad.count(3)
+    rule_counts(s, {("B1", "B2", "sensors/+/temp"): (2, 2, 0),
+                    ("B1", "B3", "sensors/#"): (3, 3, 0)})
 
     narrow.no_extra()
     broad.no_extra()

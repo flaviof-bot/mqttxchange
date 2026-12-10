@@ -1,5 +1,5 @@
 """One mid-stream restart plus three repeats; continuously sampled liveness."""
-from lib import chain, require, transcript, wait_for
+from lib import chain, require, rule_counts, transcript, wait_for
 
 
 def run(s):
@@ -34,6 +34,7 @@ def run(s):
         require(s.connects("B2") == initial + cycle + 1, "connects did not increment exactly once")
         s.check_monitor()
         print(f"T5 cycle {cycle}: ready 200->503->200, connects={s.connects('B2')}, exact received={len(expected)}", flush=True)
+    rule_counts(s, {(f"B{i}", f"B{i+1}", "test/data"): (24, 24, 0) for i in range(1, 3)})
     sub.no_extra(duration=0.5)
     sub.exact(transcript("test/data", expected))
     require(s.depth("B2") == 0, "reconnect backlog not drained")

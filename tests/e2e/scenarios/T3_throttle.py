@@ -1,5 +1,5 @@
 """A full 5-token bucket, smooth 2.5/s refill: pacing without shedding."""
-from lib import chain, require, single_rule_counts, transcript
+from lib import chain, require, rule_counts, single_rule_counts, transcript
 
 
 def run(s):
@@ -7,6 +7,7 @@ def run(s):
     sub = s.subscribe("B2")
     s.publish("B1", "test/data", range(1, 51))
     sub.count(50, timeout=25)
+    rule_counts(s, {("B1", "B2", "test/data"): (50, 50, 0)})
     sub.no_extra()
     sub.exact(transcript("test/data", range(1, 51)))
     times = [row[0] for row in sub.rows]
