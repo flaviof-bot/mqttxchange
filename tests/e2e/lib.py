@@ -152,7 +152,7 @@ class Stack:
         self.containers.append(name)
         self.engine_command("run", "-d", "--name", name, "--stop-timeout", "1", "--network", "host", *args)
 
-    def setup(self, count, rules, policies=None):
+    def setup(self, count, rules, policies=None, extra_args=()):
         policies = policies or {}
         configs = []
         for number in range(1, count + 1):
@@ -176,7 +176,8 @@ class Stack:
         runtime.mkdir(mode=0o750)
         args = ["--brokers", str(self.directory / "brokers.yaml"), "--rules", str(self.directory / "rules.yaml"),
                 "--status-socket", str(runtime / "status.sock"), "--metrics-listen", f"127.0.0.1:{self.http_port}",
-                "--client-id-prefix", self.prefix, "--log-level", "info", "--drain-timeout", "1s"]
+                "--client-id-prefix", self.prefix, "--log-level", "info", "--drain-timeout", "1s",
+                *extra_args]
         if self.binary:
             self.process_log = (self.directory / "mqttxchange.log").open("w")
             self.process = subprocess.Popen([self.binary, *args], stdout=self.process_log, stderr=subprocess.STDOUT,

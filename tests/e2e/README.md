@@ -103,6 +103,31 @@ watchdog still applies. Four total cycles exercise recovery against a real broke
 the 50-cycle no-leak proof belongs to the reconnect unit test. A timeout must be
 reported, not hidden by rerunning, restarting the app, or changing its backoff.
 
+## Single-seed loop diagnostic (not full T8b acceptance)
+
+```sh
+python3 tests/e2e/check-loop-seed.py --binary "$PWD/target/debug/mqttxchange"
+```
+
+This diagnostic runs two fresh two-broker cycles, ordinary and retained, with
+`--allow-loops`, `20/1s`, queue 3, and exactly one injection per cycle. Each is
+observed for at least 60 seconds. It records session counters, queue depth, CPU,
+RSS, Unix status latency, and shutdown time in a private temporary artifacts
+directory. It checks the publication upper envelope (20-token burst plus
+20/second, 30ms slack), 32 MiB RSS-growth ceiling, one-core CPU budget plus one
+CPU-second slack, two-second socket deadline, and successful SIGTERM exit within
+the one-second drain plus one second of process-exit/scheduler slack. The latter
+latency ceilings are diagnostic operational budgets, not load-independent proofs.
+
+It exits nonzero unless queue drops increase at the 20/40/60-second checkpoints.
+A single one-to-one circulation does not itself amplify traffic or guarantee an
+overflow: the diagnostic deliberately does not inject additional messages to
+force that assertion green. It records `suspected_loop` and warning counts but
+does not claim they pass; the router currently labels that counter an
+unimplemented extension point. This diagnostic is outside default scenario
+discovery; it is evidence for settling the T8b workload contract, not a substitute
+for T8b's remaining assertions or the other planned scenarios.
+
 ## Extending without changing run.sh
 
 Add `scenarios/T6_description.py` (unique integer ID) exporting `run(stack)`.
