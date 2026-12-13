@@ -682,7 +682,14 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     // Inserting an earlier sorted identity shifts retained sessions' plan indices.
     let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let brokers = std::fs::read_to_string(files.brokers()).unwrap();
-    std::fs::write(files.brokers(), format!("{brokers}- name: aa\n  host: 127.0.0.1\n  port: {}\n", unused.local_addr().unwrap().port())).unwrap();
+    std::fs::write(
+        files.brokers(),
+        format!(
+            "{brokers}- name: aa\n  host: 127.0.0.1\n  port: {}\n",
+            unused.local_addr().unwrap().port()
+        ),
+    )
+    .unwrap();
     assert!(
         Command::new("kill")
             .args(["-HUP", &service.0.id().to_string()])

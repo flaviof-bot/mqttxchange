@@ -102,7 +102,10 @@ mod tests {
         let mut detector = LoopDetector::default();
         let start = Instant::now();
         for i in 0..TOPIC_CAP {
-            detector.published(&format!("topic/{i}"), start + Duration::from_nanos(i as u64));
+            detector.published(
+                &format!("topic/{i}"),
+                start + Duration::from_nanos(i as u64),
+            );
         }
         let now = start + Duration::from_millis(1);
         for _ in 0..10_000 {
@@ -114,7 +117,10 @@ mod tests {
         assert!(detector.received("topic/1", now).is_none());
         assert!(detector.received("topic/0", now).is_some());
         assert!(detector.received("newest", now).is_some());
-        assert_eq!(detector.bytes, detector.topics.keys().map(|k| k.len()).sum());
+        assert_eq!(
+            detector.bytes,
+            detector.topics.keys().map(|k| k.len()).sum()
+        );
     }
 
     #[test]
@@ -128,7 +134,11 @@ mod tests {
             assert!(detector.topics.len() <= TOPIC_CAP);
             assert_eq!(detector.oldest.len(), detector.topics.len());
         }
-        assert!(!detector.topics.contains_key(format!("000/{}", "x".repeat(65_000)).as_str()));
+        assert!(
+            !detector
+                .topics
+                .contains_key(format!("000/{}", "x".repeat(65_000)).as_str())
+        );
         detector.expire(start + WINDOW + Duration::from_secs(1));
         assert!(detector.topics.is_empty());
         assert!(detector.oldest.is_empty());

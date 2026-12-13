@@ -133,7 +133,13 @@ async fn runtime_loop_never_published_other_session_pending_and_expired_do_not_c
     drive(&mut router, &mut transports);
     receive(&mut router, 1, "a/b"); // Only the rewritten topic was published.
     receive(&mut router, 2, "copy/a/b"); // A different session is not evidence.
-    assert!(router.stats().sessions.iter().all(|s| s.suspected_loop == 0));
+    assert!(
+        router
+            .stats()
+            .sessions
+            .iter()
+            .all(|s| s.suspected_loop == 0)
+    );
     tokio::time::advance(Duration::from_secs(10)).await;
     receive(&mut router, 1, "copy/a/b"); // Exact expiry boundary is excluded.
     assert_eq!(router.stats().sessions[1].suspected_loop, 0);
