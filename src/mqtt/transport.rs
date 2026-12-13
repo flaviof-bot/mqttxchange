@@ -47,6 +47,12 @@ pub enum TransportError {
     /// Not accepted; discard this publish and report an operator-actionable error.
     #[error("publish rejected; check destination policy")]
     Rejected,
+    /// Local refusal before admission; the connection remains usable.
+    #[error("packet-too-large; publish exceeds broker maximum packet size")]
+    PacketTooLarge,
+    /// Invalid MQTT traffic; reconnect, rather than diagnosing network reachability.
+    #[error("protocol-error; MQTT peer violated protocol or packet limit")]
+    ProtocolError,
 }
 
 /// Receive without waiting on a destination. Register the waker on Pending.

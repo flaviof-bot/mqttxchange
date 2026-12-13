@@ -24,7 +24,8 @@ rule bindings and exits offline; it can be combined with `--check`. `--probe` lo
 the same files, then connects once to every broker (concurrently, 10 s each) and
 prints one line per broker, e.g.
 `probe broker=edge endpoint=broker-a.invalid:8883 result=tls-failure reason=certificate-unknown-issuer latency_ms=4`.
-`result` is `success`, `auth-failure`, `tls-failure`, `timeout`, `unreachable`
+`result` is `success`, `auth-failure`, `tls-failure`, `timeout`, `unreachable`,
+`packet-too-large`, `protocol-error`
 (DNS, refused or reset) or `refused` (any other CONNACK refusal); a summary line
 follows. It exits 1 unless every broker accepted the connection and never
 prints a credential. It answers "is my password right?", which `--check` cannot. Omitting both
@@ -52,6 +53,7 @@ Broker fields:
 | `name` | Required unique `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` reference |
 | `host` | Required nonempty DNS name, IPv4 or bare/bracketed IPv6; no URL |
 | `port` | Integer 1–65535; defaults to 1883, or 8883 with TLS |
+| `max_packet_bytes` | Maximum incoming MQTT packet bytes, including headers; integer 1–268435460, default **1048576 (1 MiB)** |
 | `username`, `password` | Optional redacted, non-serializable credentials |
 | `unique` | Boolean, default false; per-reference session allocation |
 | `throttle` | `none` / `unlimited` (default), `N/duration`, `N per duration`, or bare duration (N=1) |
@@ -143,6 +145,43 @@ not a topic label. SIGHUP preserves counters, recent history and warning state
 by session identity, including when plan indices change. Normal counter reset
 and persistence semantics apply (see [STATUS.md](STATUS.md)); recent-topic
 history is not persisted across process restarts.
+
+### Packet and topic limits
+
+Set `max_packet_bytes: 2097152` on a broker to accept packets up to 2 MiB.
+Whole-value `${MQTTX_PACKET_BYTES}` and `file:/path/to/limit.txt` work just like
+other numeric fields. Each session advertises its broker entry's limit in the
+MQTT 5 CONNECT Maximum Packet Size property; the same value sets its receive
+parser ceiling. Changing this field on reload reconnects the affected sessions
+to renegotiate the limit; unchanged sessions are retained.
+
+**A message larger than our configured maximum is dropped by the broker,
+silently. mqttxchange cannot see or count it.** MQTT 5 explicitly requires the
+broker to behave as if it completed that delivery. Set the limit generously,
+allowing for topic bytes, packet identifiers, properties and packet headers as
+well as payloads; queue depth multiplies the potential memory cost.
+
+A broker may impose its own smaller limit on packets we send. We check its
+CONNACK Maximum Packet Size before admitting each rewritten publish, counting
+local refusals in rule `dropped_packet_too_large` (also `publish_errors`). The
+packet is dropped, an ERROR with `reason=packet-too-large` is rate-limited to
+once per session per 60 seconds with a suppressed count, and the session stays
+connected. Payload bytes are never included in that diagnostic.
+
+`--max-topic-bytes N` now applies to **runtime, explain and simulate**; the
+default and hard maximum remain 65535 bytes. It caps the rewritten topic, not
+the payload or the whole packet, and survives reload. Topics exceeding the cap
+are refused by the router, counted in rule `dropped_topic_too_long`, and logged
+at ERROR with the existing per-rule rate limit; neither session reconnects.
+The 1 MiB transport default lets long legal inbound topics reach this guard.
+
+A peer violating the advertised receive ceiling is different: it causes a
+`packet-too-large` connection failure and reconnect with backoff. Malformed
+or out-of-order MQTT and protocol-error DISCONNECTs are `protocol-error`, never
+`unreachable`. Both increment session `protocol_errors`; these are not silent
+broker-side drops. The new counters appear in status since-boot/all-time rows
+and the corresponding rule/session `_total` HTTP metrics. Old saved status
+files default the new counters to zero.
 
 ## Resolved sessions
 

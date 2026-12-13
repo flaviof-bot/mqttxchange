@@ -56,6 +56,9 @@ pub struct Cli {
     /// Maximum paced queue drain before disconnecting (e.g. 5s).
     #[arg(long, default_value = "5s", value_parser = parse_window)]
     pub drain_timeout: Duration,
+    /// Byte cap on rewritten topics in runtime and dry runs (default/maximum: 65535).
+    #[arg(long, global = true)]
+    pub max_topic_bytes: Option<usize>,
 }
 
 /// Offline dry runs: no broker is contacted and no credential is printed.
@@ -87,9 +90,6 @@ pub struct ExplainArgs {
     /// Output format.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     pub format: Format,
-    /// Byte cap on rewritten topics (default and maximum: 65535).
-    #[arg(long)]
-    pub max_topic_bytes: Option<usize>,
 }
 
 /// `simulate` options.
@@ -104,9 +104,6 @@ pub struct SimulateArgs {
     /// Output format.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     pub format: Format,
-    /// Byte cap on rewritten topics (default and maximum: 65535).
-    #[arg(long)]
-    pub max_topic_bytes: Option<usize>,
 }
 
 pub(crate) fn parse_window(text: &str) -> Result<Duration, String> {
@@ -244,7 +241,7 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         crate::config::loopcheck::Limits::default(),
     )?;
     if let Some(command) = cli.command {
-        print!("{}", dry_run(&snapshot, command)?);
+        print!("{}", dry_run(&snapshot, command, cli.max_topic_bytes)?);
         return Ok(());
     }
     let instance = cli
@@ -277,9 +274,10 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
     }
     if !cli.check && !cli.print_plan {
         executor()?.block_on(async {
-            let mut runtime = crate::mqtt::runtime::Runtime::from_snapshot(
+            let mut runtime = crate::mqtt::runtime::Runtime::with_topic_limit(
                 std::sync::Arc::new(snapshot),
                 &instance,
+                cli.max_topic_bytes,
             )?;
             crate::lifecycle::serve(
                 &mut runtime,
@@ -321,7 +319,7 @@ fn probe(snapshot: &Snapshot) -> Result<(), CliError> {
 }
 
 /// Render an `explain` or `simulate` report for a validated snapshot.
-fn dry_run(snapshot: &Snapshot, command: Command) -> Result<String, CliError> {
+fn dry_run(snapshot: &Snapshot, command: Command, topic_limit: Option<usize>) -> Result<String, CliError> {
     match command {
         Command::Status(_) => {
             Err(crate::status::Error::Policy("status does not use configuration").into())
@@ -341,7 +339,7 @@ fn dry_run(snapshot: &Snapshot, command: Command) -> Result<String, CliError> {
             Ok(explain::explain(
                 snapshot,
                 &message,
-                args.max_topic_bytes,
+                topic_limit,
                 args.format,
             )?)
         }
@@ -352,7 +350,7 @@ fn dry_run(snapshot: &Snapshot, command: Command) -> Result<String, CliError> {
             let inputs = crate::offline::input::parse(&text, &file).map_err(OfflineError::from)?;
             let options = Options {
                 until: args.for_,
-                topic_limit: args.max_topic_bytes,
+                topic_limit,
             };
             Ok(simulate::simulate(
                 snapshot,

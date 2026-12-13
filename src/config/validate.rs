@@ -12,6 +12,7 @@ use yaml_serde::Value;
 
 const BROKER_FIELDS: &[&str] = &[
     "name", "host", "port", "username", "password", "unique", "throttle", "queue", "tls",
+    "max_packet_bytes",
 ];
 const RULE_FIELDS: &[&str] = &["in", "out", "topic", "prefix", "topic_prefix"];
 const TLS_FIELDS: &[&str] = &[
@@ -63,6 +64,7 @@ fn check_map(
         }
         let valid = match name {
             "port" => value.as_u64().is_some_and(|v| (1..=65535).contains(&v)),
+            "max_packet_bytes" => value.as_u64().is_some_and(|v| (1..=268_435_460).contains(&v)),
             "unique" | "insecure_skip_verify" => value.is_bool(),
             "tls" => match value {
                 Value::Bool(true) => true,
@@ -93,6 +95,7 @@ fn check_map(
         if !valid {
             let expected = match name {
                 "port" => "integer port in 1..=65535",
+                "max_packet_bytes" => "integer packet byte limit in 1..=268435460",
                 "unique" | "insecure_skip_verify" => "boolean true or false",
                 "tls" => "true or a TLS options mapping",
                 _ => "string (no silent type coercions)",

@@ -16,6 +16,9 @@ pub struct Broker {
     pub host: String,
     /// Explicit port; otherwise 1883, or 8883 with TLS.
     pub port: Option<u16>,
+    /// Maximum incoming MQTT packet bytes, advertised on CONNECT (default 1 MiB).
+    #[serde(default = "default_max_packet_bytes")]
+    pub max_packet_bytes: u32,
     /// Optional authentication identity, never printable.
     pub username: Option<Secret<String>>,
     /// Optional authentication credential, never printable.
@@ -50,4 +53,8 @@ impl Broker {
             .map_or_else(|_| host.to_ascii_lowercase(), |ip| ip.to_string());
         (normalized, self.effective_port())
     }
+}
+
+fn default_max_packet_bytes() -> u32 {
+    1024 * 1024
 }

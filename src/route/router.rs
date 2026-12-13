@@ -42,6 +42,9 @@ pub struct RuleStats {
     pub publish_errors: u64,
     /// Rewritten topics exceeding the effective cap.
     pub dropped_topic_too_long: u64,
+    /// Local refusals exceeding the destination broker's negotiated packet cap.
+    #[serde(default)]
+    pub dropped_packet_too_large: u64,
     /// Nonempty prefixes suppressed to preserve retained deletes.
     pub retained_prefix_suppressed: u64,
     /// Last accepted publish time.
@@ -64,6 +67,9 @@ pub struct SessionStats {
     pub connects: u64,
     /// Disconnected transitions reported by the owner or publish errors.
     pub disconnects: u64,
+    /// Disconnects due to malformed MQTT or a packet-limit protocol violation.
+    #[serde(default)]
+    pub protocol_errors: u64,
     /// Sum of both queue depths; excludes transport-owned in-flight packets.
     pub current_queue_depth: u64,
     /// Ingress depth.
@@ -332,6 +338,10 @@ impl Router {
     #[must_use]
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+    pub(crate) fn protocol_error(&mut self, session: usize) {
+        let stats = &mut self.stats.sessions[session];
+        stats.protocol_errors = stats.protocol_errors.saturating_add(1);
     }
     /// Capture every status consumer's consistent view on the routing task.
     #[must_use]
@@ -642,13 +652,17 @@ impl Router {
                 Poll::Ready(Err(error)) => {
                     self.stats.rules[rule].publish_errors =
                         self.stats.rules[rule].publish_errors.saturating_add(1);
-                    if error == TransportError::Disconnected {
+                    if matches!(error, TransportError::Disconnected | TransportError::ProtocolError) {
                         let _ = self.disconnected(session, transport);
                         return;
                     }
+                    if error == TransportError::PacketTooLarge {
+                        self.stats.rules[rule].dropped_packet_too_large = self.stats.rules[rule]
+                            .dropped_packet_too_large.saturating_add(1);
+                    }
                     if let Some(suppressed) = self.gates[session].publish_log.permit(Instant::now())
                     {
-                        tracing::error!(broker = %self.plan.sessions[session].broker, session = %self.plan.sessions[session].key, rule, dir = "out", suppressed, "publish rejected; dropped, check destination policy");
+                        tracing::error!(broker = %self.plan.sessions[session].broker, session = %self.plan.sessions[session].key, rule, dir = "out", reason = %error, suppressed, "publish rejected; dropped, check destination policy and packet limit");
                     }
                     if let Some(event) = self.gates[session].output.queue.pop() {
                         self.record_drop(

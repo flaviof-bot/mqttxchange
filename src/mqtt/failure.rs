@@ -2,7 +2,7 @@
 //! so a TLS rejection can never be reported as a timeout or a network error.
 use rumqttc::{
     TlsError,
-    v5::{ConnectionError, StateError, mqttbytes::v5::ConnectReturnCode},
+    v5::{ConnectionError, StateError, mqttbytes::{Error, v5::{ConnectReturnCode, DisconnectReasonCode}}},
 };
 use rustls::{AlertDescription, CertificateError};
 
@@ -17,7 +17,11 @@ pub enum Failure {
     Tls(&'static str),
     /// No answer within the connection timeout.
     Timeout,
-    /// Name resolution, TCP connect, reset or protocol failure.
+    /// Packet size limit violation, not a connectivity failure.
+    PacketTooLarge,
+    /// Malformed or out-of-order MQTT traffic.
+    Protocol,
+    /// Name resolution, TCP connect or reset failure.
     Network,
 }
 
@@ -31,6 +35,8 @@ impl Failure {
             Self::Tls(_) => "tls-failure",
             Self::Timeout => "timeout",
             Self::Network => "unreachable",
+            Self::PacketTooLarge => "packet-too-large",
+            Self::Protocol => "protocol-error",
         }
     }
     /// TLS reason label, when this is a TLS failure.
@@ -66,6 +72,20 @@ pub fn classify(error: &ConnectionError, tls: bool) -> Failure {
 
 fn classify_error(error: &ConnectionError) -> Failure {
     match error {
+        ConnectionError::MqttState(
+            StateError::IncomingPacketTooLarge { .. }
+            | StateError::OutgoingPacketTooLarge { .. }
+            | StateError::Deserialization(Error::PayloadSizeLimitExceeded { .. })
+            | StateError::ServerDisconnect { reason_code: DisconnectReasonCode::PacketTooLarge, .. }
+        ) => Failure::PacketTooLarge,
+        ConnectionError::NotConnAck(_)
+        | ConnectionError::MqttState(
+            StateError::Deserialization(_)
+            | StateError::WrongPacket
+            | StateError::Unsolicited(_)
+            | StateError::InvalidAlias { .. }
+            | StateError::ServerDisconnect { reason_code: DisconnectReasonCode::ProtocolError | DisconnectReasonCode::MalformedPacket, .. }
+        ) => Failure::Protocol,
         ConnectionError::ConnectionRefused(
             ConnectReturnCode::BadUserNamePassword
             | ConnectReturnCode::NotAuthorized

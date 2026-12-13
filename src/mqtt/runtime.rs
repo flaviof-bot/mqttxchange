@@ -37,6 +37,7 @@ pub struct Runtime {
     sessions: Vec<MqttSession>,
     material: Vec<zeroize::Zeroizing<Vec<Vec<u8>>>>,
     next_id: u64,
+    topic_limit: Option<usize>,
 }
 impl Runtime {
     /// Compatibility constructor; production passes an Arc with `from_snapshot`.
@@ -50,7 +51,13 @@ impl Runtime {
     /// # Errors
     /// Invalid plan or local TLS material.
     pub fn from_snapshot(snapshot: Arc<Snapshot>, instance: &str) -> Result<Self, RuntimeError> {
-        let router = Router::new(&snapshot, instance, None)?;
+        Self::with_topic_limit(snapshot, instance, None)
+    }
+    /// Prepare a runtime with an optional rewritten-topic byte cap, kept on reload.
+    /// # Errors
+    /// Invalid plan or local TLS material.
+    pub fn with_topic_limit(snapshot: Arc<Snapshot>, instance: &str, topic_limit: Option<usize>) -> Result<Self, RuntimeError> {
+        let router = Router::new(&snapshot, instance, topic_limit)?;
         let sessions = router
             .plan()
             .sessions
@@ -69,6 +76,7 @@ impl Runtime {
             sessions,
             material,
             next_id: 0,
+            topic_limit,
         })
     }
     /// Current snapshot; clones retain the previous immutable configuration.
@@ -120,7 +128,7 @@ impl Runtime {
         snapshot: Arc<Snapshot>,
         timeout: Duration,
     ) -> Result<(), RuntimeError> {
-        let mut next = Self::from_snapshot(snapshot, &self.instance)?;
+        let mut next = Self::with_topic_limit(snapshot, &self.instance, self.topic_limit)?;
         let old_keys: BTreeMap<_, _> = self
             .router
             .plan()
@@ -144,6 +152,8 @@ impl Runtime {
             if let Some(&old_index) = old_keys.get(&new.key) {
                 let old = &self.router.plan().sessions[old_index];
                 if old.endpoint == new.endpoint
+                    && self.snapshot.brokers[old.broker_index].max_packet_bytes
+                        == next.snapshot.brokers[new.broker_index].max_packet_bytes
                     && old.client_id == new.client_id
                     && same_credentials(
                         &self.snapshot.brokers[old.broker_index],
@@ -212,7 +222,10 @@ impl Runtime {
                         }
                         cx.waker().wake_by_ref();
                     }
-                    Poll::Ready(Err(_)) => {
+                    Poll::Ready(Err(error)) => {
+                        if error == super::transport::TransportError::ProtocolError {
+                            self.router.protocol_error(index);
+                        }
                         self.router.disconnected(index, session)?;
                         break;
                     }

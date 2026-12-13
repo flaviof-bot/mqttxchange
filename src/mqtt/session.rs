@@ -80,6 +80,7 @@ pub struct MqttSession {
     suppressed: u64,
     insecure: bool,
     tls: bool,
+    peer_max_packet_bytes: u32,
 }
 impl MqttSession {
     /// Construct without opening a socket. Unreachable brokers do not fail startup.
@@ -121,6 +122,7 @@ impl MqttSession {
             suppressed: 0,
             insecure: insecure(broker),
             tls: broker.tls.is_some(),
+            peer_max_packet_bytes: 268_435_460,
         })
     }
     /// True only after the whole filter union has been acknowledged at `QoS` 2.
@@ -251,8 +253,10 @@ impl MqttSession {
                     | "subscription-denied-or-downgraded"
                     | "invalid-topic"
                     | "refused"
+                    | "packet-too-large"
+                    | "protocol-error"
             ) {
-                tracing::error!(broker = %self.broker, session = %self.session, state = kind, reason, suppressed = self.suppressed, "MQTT rejected; check credentials, TLS and broker policy; retrying with backoff");
+                tracing::error!(broker = %self.broker, session = %self.session, state = kind, reason, suppressed = self.suppressed, "MQTT rejected; check credentials, TLS, packet limits and broker policy; retrying with backoff");
             } else if self.failure.is_some() {
                 tracing::warn!(broker = %self.broker, session = %self.session, state = kind, reason, suppressed = self.suppressed, "MQTT remains unavailable; retrying with backoff");
             } else {
@@ -292,7 +296,8 @@ impl MqttSession {
                 self.client = None;
                 self.ready = false;
             }
-            Event::Incoming(Packet::ConnAck(_)) => {
+            Event::Incoming(Packet::ConnAck(ack)) => {
+                self.peer_max_packet_bytes = ack.properties.and_then(|p| p.max_packet_size).unwrap_or(268_435_460);
                 self.backoff.connected(Instant::now());
                 if self.insecure {
                     // Deliberately not rate-limited: once per (re)connect, as documented.
@@ -381,7 +386,11 @@ impl Ingress for MqttSession {
                 Ok(None) => {}
                 Err((kind, reason)) => {
                     self.failed(kind, reason);
-                    return Poll::Ready(Err(TransportError::Disconnected));
+                    return Poll::Ready(Err(if matches!(kind, "packet-too-large" | "protocol-error") {
+                        TransportError::ProtocolError
+                    } else {
+                        TransportError::Disconnected
+                    }));
                 }
             }
         }
@@ -408,6 +417,9 @@ impl Egress for MqttSession {
         let Some(client) = &self.client else {
             return Poll::Pending;
         };
+        if publish_packet_bytes(message) > u64::from(self.peer_max_packet_bytes) {
+            return Poll::Ready(Err(TransportError::PacketTooLarge));
+        }
         if client
             .try_publish(
                 &message.topic,
@@ -458,6 +470,7 @@ pub fn connect_options(
     let mut options = MqttOptions::new(client_id, &endpoint.0, endpoint.1);
     options
         .set_clean_start(true)
+        .set_max_packet_size(Some(broker.max_packet_bytes))
         .set_keep_alive(Duration::from_secs(15));
     options
         .set_connection_timeout(10)
@@ -482,4 +495,18 @@ pub fn connect_options(
 #[must_use]
 pub fn insecure(broker: &Broker) -> bool {
     matches!(&broker.tls, Some(Tls::Options(options)) if options.insecure_skip_verify)
+}
+
+// Full MQTT 5 PUBLISH size, including Remaining Length, topic length, packet id
+// for QoS 1/2, and the zero property-length byte. No allocation or payload copy.
+fn publish_packet_bytes(message: &Message) -> u64 {
+    let remaining = 3 + message.topic.len() as u64 + message.payload.len() as u64
+        + if message.qos == Qos::AtMostOnce { 0 } else { 2 };
+    let mut value = remaining;
+    let mut header = 2;
+    while value >= 128 {
+        value /= 128;
+        header += 1;
+    }
+    remaining + header
 }

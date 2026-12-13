@@ -300,6 +300,7 @@ impl RuleStats {
                 .dropped_queue_full
                 .saturating_add(other.dropped_queue_full),
             publish_errors: self.publish_errors.saturating_add(other.publish_errors),
+            dropped_packet_too_large: self.dropped_packet_too_large.saturating_add(other.dropped_packet_too_large),
             dropped_drain_timeout: self
                 .dropped_drain_timeout
                 .saturating_add(other.dropped_drain_timeout),
@@ -327,6 +328,7 @@ impl SessionStats {
             published: self.published.saturating_add(other.published),
             connects: self.connects.saturating_add(other.connects),
             disconnects: self.disconnects.saturating_add(other.disconnects),
+            protocol_errors: self.protocol_errors.saturating_add(other.protocol_errors),
             suspected_loop: self.suspected_loop.saturating_add(other.suspected_loop),
             dropped_queue_full: self
                 .dropped_queue_full
