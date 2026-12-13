@@ -47,7 +47,7 @@ fn setup() -> (Router, Vec<FakeEgress>) {
 fn message(topic: &str) -> Message {
     Message {
         topic: topic.into(),
-        payload: b"unchanged".to_vec(),
+        payload: b"payload-not-for-logs".to_vec(),
         qos: Qos::AtLeastOnce,
         retain: true,
     }
@@ -95,7 +95,7 @@ async fn runtime_loop_counts_every_echo_but_logs_once_per_topic_and_reports_supp
     assert!(lines[0].contains("WARN") && lines[0].contains("suppressed=0"));
     assert!(lines[0].contains("broker=b") && lines[0].contains("session=b/shared"));
     assert!(lines[0].contains("dir=\"in\"") && lines[0].contains("topic=\"copy/a/b\""));
-    assert!(!lines[0].contains("unchanged"));
+    assert!(!lines[0].contains("payload-not-for-logs"));
     receive(&mut router, 0, "second");
     drive(&mut router, &mut transports);
     receive(&mut router, 1, "copy/second");
