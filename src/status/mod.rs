@@ -300,7 +300,9 @@ impl RuleStats {
                 .dropped_queue_full
                 .saturating_add(other.dropped_queue_full),
             publish_errors: self.publish_errors.saturating_add(other.publish_errors),
-            dropped_packet_too_large: self.dropped_packet_too_large.saturating_add(other.dropped_packet_too_large),
+            dropped_packet_too_large: self
+                .dropped_packet_too_large
+                .saturating_add(other.dropped_packet_too_large),
             dropped_drain_timeout: self
                 .dropped_drain_timeout
                 .saturating_add(other.dropped_drain_timeout),

@@ -11,7 +11,15 @@ use std::{collections::HashSet, fs::File};
 use yaml_serde::Value;
 
 const BROKER_FIELDS: &[&str] = &[
-    "name", "host", "port", "username", "password", "unique", "throttle", "queue", "tls",
+    "name",
+    "host",
+    "port",
+    "username",
+    "password",
+    "unique",
+    "throttle",
+    "queue",
+    "tls",
     "max_packet_bytes",
 ];
 const RULE_FIELDS: &[&str] = &["in", "out", "topic", "prefix", "topic_prefix"];
@@ -64,7 +72,9 @@ fn check_map(
         }
         let valid = match name {
             "port" => value.as_u64().is_some_and(|v| (1..=65535).contains(&v)),
-            "max_packet_bytes" => value.as_u64().is_some_and(|v| (1..=268_435_460).contains(&v)),
+            "max_packet_bytes" => value
+                .as_u64()
+                .is_some_and(|v| (1..=268_435_460).contains(&v)),
             "unique" | "insecure_skip_verify" => value.is_bool(),
             "tls" => match value {
                 Value::Bool(true) => true,

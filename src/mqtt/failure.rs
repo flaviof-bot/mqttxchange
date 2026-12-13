@@ -2,7 +2,13 @@
 //! so a TLS rejection can never be reported as a timeout or a network error.
 use rumqttc::{
     TlsError,
-    v5::{ConnectionError, StateError, mqttbytes::{Error, v5::{ConnectReturnCode, DisconnectReasonCode}}},
+    v5::{
+        ConnectionError, StateError,
+        mqttbytes::{
+            Error,
+            v5::{ConnectReturnCode, DisconnectReasonCode},
+        },
+    },
 };
 use rustls::{AlertDescription, CertificateError};
 
@@ -76,7 +82,10 @@ fn classify_error(error: &ConnectionError) -> Failure {
             StateError::IncomingPacketTooLarge { .. }
             | StateError::OutgoingPacketTooLarge { .. }
             | StateError::Deserialization(Error::PayloadSizeLimitExceeded { .. })
-            | StateError::ServerDisconnect { reason_code: DisconnectReasonCode::PacketTooLarge, .. }
+            | StateError::ServerDisconnect {
+                reason_code: DisconnectReasonCode::PacketTooLarge,
+                ..
+            },
         ) => Failure::PacketTooLarge,
         ConnectionError::NotConnAck(_)
         | ConnectionError::MqttState(
@@ -84,7 +93,11 @@ fn classify_error(error: &ConnectionError) -> Failure {
             | StateError::WrongPacket
             | StateError::Unsolicited(_)
             | StateError::InvalidAlias { .. }
-            | StateError::ServerDisconnect { reason_code: DisconnectReasonCode::ProtocolError | DisconnectReasonCode::MalformedPacket, .. }
+            | StateError::ServerDisconnect {
+                reason_code:
+                    DisconnectReasonCode::ProtocolError | DisconnectReasonCode::MalformedPacket,
+                ..
+            },
         ) => Failure::Protocol,
         ConnectionError::ConnectionRefused(
             ConnectReturnCode::BadUserNamePassword

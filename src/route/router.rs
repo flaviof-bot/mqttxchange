@@ -652,13 +652,17 @@ impl Router {
                 Poll::Ready(Err(error)) => {
                     self.stats.rules[rule].publish_errors =
                         self.stats.rules[rule].publish_errors.saturating_add(1);
-                    if matches!(error, TransportError::Disconnected | TransportError::ProtocolError) {
+                    if matches!(
+                        error,
+                        TransportError::Disconnected | TransportError::ProtocolError
+                    ) {
                         let _ = self.disconnected(session, transport);
                         return;
                     }
                     if error == TransportError::PacketTooLarge {
                         self.stats.rules[rule].dropped_packet_too_large = self.stats.rules[rule]
-                            .dropped_packet_too_large.saturating_add(1);
+                            .dropped_packet_too_large
+                            .saturating_add(1);
                     }
                     if let Some(suppressed) = self.gates[session].publish_log.permit(Instant::now())
                     {

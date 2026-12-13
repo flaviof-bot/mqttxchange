@@ -319,7 +319,11 @@ fn probe(snapshot: &Snapshot) -> Result<(), CliError> {
 }
 
 /// Render an `explain` or `simulate` report for a validated snapshot.
-fn dry_run(snapshot: &Snapshot, command: Command, topic_limit: Option<usize>) -> Result<String, CliError> {
+fn dry_run(
+    snapshot: &Snapshot,
+    command: Command,
+    topic_limit: Option<usize>,
+) -> Result<String, CliError> {
     match command {
         Command::Status(_) => {
             Err(crate::status::Error::Policy("status does not use configuration").into())

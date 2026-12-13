@@ -1,6 +1,9 @@
 #![allow(dead_code)] // Shared by separate wire-test binaries.
 use mqttxchange::config::Snapshot;
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 pub fn snapshot(source: &TcpListener, destination: &TcpListener) -> Snapshot {
     let dir = tempfile::tempdir().unwrap();
@@ -9,7 +12,11 @@ pub fn snapshot(source: &TcpListener, destination: &TcpListener) -> Snapshot {
     let a = source.local_addr().unwrap().port();
     let b = destination.local_addr().unwrap().port();
     std::fs::write(&brokers, format!("brokers:\n- name: source\n  host: 127.0.0.1\n  port: {a}\n- name: destination\n  host: 127.0.0.1\n  port: {b}\n")).unwrap();
-    std::fs::write(&rules, "rules:\n- in: source\n  out: destination\n  topic: test/#\n").unwrap();
+    std::fs::write(
+        &rules,
+        "rules:\n- in: source\n  out: destination\n  topic: test/#\n",
+    )
+    .unwrap();
     Snapshot::load(&brokers, &rules).unwrap()
 }
 
@@ -63,7 +70,10 @@ pub fn advertised_maximum(connect: &[u8]) -> Option<u32> {
 pub async fn subscribe(socket: &mut TcpStream) {
     let (header, body) = packet(socket).await;
     assert_eq!(header, 0x82);
-    socket.write_all(&[0x90, 4, body[0], body[1], 0, 2]).await.unwrap();
+    socket
+        .write_all(&[0x90, 4, body[0], body[1], 0, 2])
+        .await
+        .unwrap();
 }
 
 pub async fn publish(socket: &mut TcpStream, topic: &str, payload: &[u8]) {
@@ -77,9 +87,13 @@ pub async fn publish(socket: &mut TcpStream, topic: &str, payload: &[u8]) {
     loop {
         let mut byte = u8::try_from(length % 128).unwrap();
         length /= 128;
-        if length != 0 { byte |= 128; }
+        if length != 0 {
+            byte |= 128;
+        }
         frame.push(byte);
-        if length == 0 { break; }
+        if length == 0 {
+            break;
+        }
     }
     frame.extend(body);
     socket.write_all(&frame).await.unwrap();
@@ -88,5 +102,8 @@ pub async fn publish(socket: &mut TcpStream, topic: &str, payload: &[u8]) {
 pub fn decode_publish(body: &[u8]) -> (String, Vec<u8>) {
     let length = usize::from(u16::from_be_bytes([body[0], body[1]]));
     assert_eq!(body[2 + length], 0);
-    (String::from_utf8(body[2..2 + length].to_vec()).unwrap(), body[3 + length..].to_vec())
+    (
+        String::from_utf8(body[2..2 + length].to_vec()).unwrap(),
+        body[3 + length..].to_vec(),
+    )
 }

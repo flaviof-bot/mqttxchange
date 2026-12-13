@@ -33,16 +33,31 @@ async fn forwards_64_kib_end_to_end() {
         std::future::pending::<()>().await;
     });
     // Wait for the destination's actual wire receipt, not admission or a quiet window.
-    let received = tokio::time::timeout(Duration::from_secs(10), poll_fn(|cx| {
-        runtime.poll(cx).unwrap();
-        observed_rx.poll_recv(cx)
-    })).await;
+    let received = tokio::time::timeout(
+        Duration::from_secs(10),
+        poll_fn(|cx| {
+            runtime.poll(cx).unwrap();
+            observed_rx.poll_recv(cx)
+        }),
+    )
+    .await;
     source_task.abort();
     destination_task.abort();
-    assert!(received.is_ok(), "64 KiB delivery timed out; session counters: {:?}", runtime.router().stats().sessions);
+    assert!(
+        received.is_ok(),
+        "64 KiB delivery timed out; session counters: {:?}",
+        runtime.router().stats().sessions
+    );
     let (topic, bytes) = received.unwrap().unwrap();
     assert_eq!(topic, "test/large");
     assert_eq!(bytes, expected);
-    assert!(runtime.router().stats().sessions.iter().all(|s| s.connects == 1 && s.disconnects == 0));
+    assert!(
+        runtime
+            .router()
+            .stats()
+            .sessions
+            .iter()
+            .all(|s| s.connects == 1 && s.disconnects == 0)
+    );
     println!("64 KiB: byte-exact source -> runtime -> destination; connects=1 each, disconnects=0");
 }

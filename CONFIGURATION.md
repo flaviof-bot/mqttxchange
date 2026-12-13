@@ -24,9 +24,9 @@ rule bindings and exits offline; it can be combined with `--check`. `--probe` lo
 the same files, then connects once to every broker (concurrently, 10 s each) and
 prints one line per broker, e.g.
 `probe broker=edge endpoint=broker-a.invalid:8883 result=tls-failure reason=certificate-unknown-issuer latency_ms=4`.
-`result` is `success`, `auth-failure`, `tls-failure`, `timeout`, `unreachable`,
-`packet-too-large`, `protocol-error`
-(DNS, refused or reset) or `refused` (any other CONNACK refusal); a summary line
+`result` is `success`, `auth-failure`, `tls-failure`, `timeout`, `unreachable`
+(DNS, refused or reset), `packet-too-large`, `protocol-error`, or `refused`
+(any other CONNACK refusal); a summary line
 follows. It exits 1 unless every broker accepted the connection and never
 prints a credential. It answers "is my password right?", which `--check` cannot. Omitting both
 starts the network runtime. A check also prints the

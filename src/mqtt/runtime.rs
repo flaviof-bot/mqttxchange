@@ -56,7 +56,11 @@ impl Runtime {
     /// Prepare a runtime with an optional rewritten-topic byte cap, kept on reload.
     /// # Errors
     /// Invalid plan or local TLS material.
-    pub fn with_topic_limit(snapshot: Arc<Snapshot>, instance: &str, topic_limit: Option<usize>) -> Result<Self, RuntimeError> {
+    pub fn with_topic_limit(
+        snapshot: Arc<Snapshot>,
+        instance: &str,
+        topic_limit: Option<usize>,
+    ) -> Result<Self, RuntimeError> {
         let router = Router::new(&snapshot, instance, topic_limit)?;
         let sessions = router
             .plan()

@@ -297,7 +297,10 @@ impl MqttSession {
                 self.ready = false;
             }
             Event::Incoming(Packet::ConnAck(ack)) => {
-                self.peer_max_packet_bytes = ack.properties.and_then(|p| p.max_packet_size).unwrap_or(268_435_460);
+                self.peer_max_packet_bytes = ack
+                    .properties
+                    .and_then(|p| p.max_packet_size)
+                    .unwrap_or(268_435_460);
                 self.backoff.connected(Instant::now());
                 if self.insecure {
                     // Deliberately not rate-limited: once per (re)connect, as documented.
@@ -386,11 +389,13 @@ impl Ingress for MqttSession {
                 Ok(None) => {}
                 Err((kind, reason)) => {
                     self.failed(kind, reason);
-                    return Poll::Ready(Err(if matches!(kind, "packet-too-large" | "protocol-error") {
-                        TransportError::ProtocolError
-                    } else {
-                        TransportError::Disconnected
-                    }));
+                    return Poll::Ready(Err(
+                        if matches!(kind, "packet-too-large" | "protocol-error") {
+                            TransportError::ProtocolError
+                        } else {
+                            TransportError::Disconnected
+                        },
+                    ));
                 }
             }
         }
@@ -500,7 +505,9 @@ pub fn insecure(broker: &Broker) -> bool {
 // Full MQTT 5 PUBLISH size, including Remaining Length, topic length, packet id
 // for QoS 1/2, and the zero property-length byte. No allocation or payload copy.
 fn publish_packet_bytes(message: &Message) -> u64 {
-    let remaining = 3 + message.topic.len() as u64 + message.payload.len() as u64
+    let remaining = 3
+        + message.topic.len() as u64
+        + message.payload.len() as u64
         + if message.qos == Qos::AtMostOnce { 0 } else { 2 };
     let mut value = remaining;
     let mut header = 2;

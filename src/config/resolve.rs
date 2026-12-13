@@ -394,7 +394,12 @@ impl Document {
                 // Indirection cannot inject YAML objects or resolve a second indirection.
                 *value = if matches!(
                     field,
-                    "port" | "queue" | "unique" | "insecure_skip_verify" | "tls" | "max_packet_bytes"
+                    "port"
+                        | "queue"
+                        | "unique"
+                        | "insecure_skip_verify"
+                        | "tls"
+                        | "max_packet_bytes"
                 ) {
                     let parsed = yaml_serde::from_str::<Value>(&resolved)
                         .unwrap_or_else(|_| Value::String(resolved.clone()));
