@@ -70,7 +70,7 @@ fn drive(router: &mut Router, transports: &mut [FakeEgress]) {
     let progress = router
         .drive(&mut refs, &mut Context::from_waker(Waker::noop()))
         .unwrap();
-    assert!(progress.dropped.is_empty());
+    assert_eq!(progress.dropped, []);
 }
 
 #[tokio::test(start_paused = true)]
