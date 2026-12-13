@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 const QUANTUM: usize = 64;
 mod lifecycle;
+mod loop_detector;
 const ERROR_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Monotonic, saturating rule counters. Timestamps are Unix milliseconds.
@@ -71,7 +72,8 @@ pub struct SessionStats {
     pub egress_queue_depth: u64,
     /// Connection start time, absent while disconnected.
     pub connected_since: Option<u64>,
-    /// Runtime loop detector extension point (not implemented by this router).
+    /// Ingress arrivals on a topic this session accepted for publish in the last
+    /// ten seconds, subject to bounded history. Observation only, not an error.
     pub suspected_loop: u64,
     /// Gate evictions, one per message rather than per fan-out rule.
     pub dropped_queue_full: u64,
@@ -243,6 +245,7 @@ struct Gates {
     output: Gate,
     connected: bool,
     publish_log: ErrorLog,
+    loop_detector: loop_detector::LoopDetector,
 }
 
 /// Router compiled from one snapshot, with two independent C3 gates per session.
@@ -277,6 +280,7 @@ impl Router {
                 output: Gate::new(s, Direction::Out),
                 connected: false,
                 publish_log: ErrorLog::default(),
+                loop_detector: loop_detector::LoopDetector::default(),
             })
             .collect();
         let transforms = snapshot
@@ -421,6 +425,15 @@ impl Router {
         }
         let stats = &mut self.stats.sessions[session];
         stats.received = stats.received.saturating_add(1);
+        if let Some(observation) = self.gates[session]
+            .loop_detector
+            .received(&message.topic, Instant::now())
+        {
+            stats.suspected_loop = stats.suspected_loop.saturating_add(1);
+            if let Some(suppressed) = observation.suppressed {
+                tracing::warn!(broker = %self.plan.sessions[session].broker, session = %self.plan.sessions[session].key, dir = "in", topic = ?message.topic, suppressed, "suspected loop; recently published topic received on the same session; legitimate mirrors can trigger this warning, forwarding unchanged");
+            }
+        }
         let rules: Vec<_> = self
             .plan
             .rules
@@ -611,6 +624,9 @@ impl Router {
                     self.stats.rules[rule].last_forwarded_at = Some(timestamp());
                     self.stats.sessions[session].published =
                         self.stats.sessions[session].published.saturating_add(1);
+                    self.gates[session]
+                        .loop_detector
+                        .published(&event.message.topic, Instant::now());
                     progress.delivered.push(Delivered {
                         id: event.id,
                         rule,

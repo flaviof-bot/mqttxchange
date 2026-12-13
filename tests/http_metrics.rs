@@ -85,7 +85,26 @@ async fn endpoints_share_registry_and_never_label_by_topic() {
             .await
             .starts_with("HTTP/1.1 200")
     );
+    // Observe a real router admission and echo, not an injected counter value.
+    let message = mqttxchange::mqtt::transport::Message {
+        topic: "sensor/x".into(),
+        payload: vec![],
+        qos: mqttxchange::mqtt::transport::Qos::AtMostOnce,
+        retain: false,
+    };
+    router.receive(0, 0, message.clone()).unwrap();
+    router
+        .drive(
+            &mut [
+                &mut mqttxchange::mqtt::fake::FakeEgress::recording(),
+                &mut mqttxchange::mqtt::fake::FakeEgress::recording(),
+            ],
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
+        .unwrap();
+    router.receive(1, 1, message).unwrap();
     let report = router.status_report();
+    assert_eq!(report.sessions[1].since_boot.suspected_loop, 1);
     let json = query(&mut server, "/status", report.clone()).await;
     assert_eq!(
         json.split_once("\r\n\r\n").unwrap().1,
@@ -99,6 +118,7 @@ async fn endpoints_share_registry_and_never_label_by_topic() {
         metrics(&report).unwrap()
     );
     assert!(wire.contains("mqttxchange_session_connects_total{session=\"a/shared\"} 1"));
+    assert!(wire.contains("mqttxchange_session_suspected_loop_total{session=\"b/shared\"} 1"));
     assert!(!wire.contains("sensor/") && !wire.contains("topic="));
     for line in wire.lines().filter(|l| l.starts_with("mqttxchange_")) {
         let labels = line.split_once('{').unwrap().1.split_once('}').unwrap().0;

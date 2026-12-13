@@ -605,3 +605,107 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     assert!(output.contains("dropped_drain_timeout: 199"), "{output}");
     assert!(output.contains("shutdown complete"), "{output}");
 }
+
+#[cfg(unix)]
+struct LoopService(std::process::Child);
+#[cfg(unix)]
+impl Drop for LoopService {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+async fn loop_report(
+    path: &std::path::Path,
+    condition: impl Fn(&mqttxchange::status::Report) -> bool,
+) -> mqttxchange::status::Report {
+    // A status predicate proves the router observed the event, not just a peer write.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(report) = mqttxchange::status::socket::fetch(path).await
+                && condition(&report)
+            {
+                return report;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("router status predicate was not reached")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_indices() {
+    use std::process::{Command, Stdio};
+    let a = Peer::new().await;
+    let b = Peer::new().await;
+    let files = Files::new(a.port, b.port);
+    let status = files.temp.path().join("loop.sock");
+    let log = files.temp.path().join("loop.log");
+    let service = LoopService(
+        Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+            .arg("--brokers")
+            .arg(files.brokers())
+            .arg("--rules")
+            .arg(files.rules())
+            .arg("--status-socket")
+            .arg(&status)
+            .args(["--client-id-prefix", "loop-test", "--drain-timeout", "1ms"])
+            .env_remove("NOTIFY_SOCKET")
+            .env_remove("RUST_LOG")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    loop_report(&status, |r| {
+        r.sessions
+            .iter()
+            .all(|s| s.since_boot.connected_since.is_some())
+    })
+    .await;
+    a.send.send(1).unwrap();
+    loop_report(&status, |r| {
+        r.sessions
+            .iter()
+            .any(|s| s.identity == "destination/shared" && s.since_boot.published == 1)
+    })
+    .await;
+    b.send.send(1).unwrap();
+    let before = loop_report(&status, |r| {
+        r.sessions.iter().any(|s| s.since_boot.suspected_loop == 1)
+    })
+    .await;
+    // Inserting an earlier sorted identity shifts retained sessions' plan indices.
+    let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let brokers = std::fs::read_to_string(files.brokers()).unwrap();
+    std::fs::write(files.brokers(), format!("{brokers}- name: aa\n  host: 127.0.0.1\n  port: {}\n", unused.local_addr().unwrap().port())).unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-HUP", &service.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let after = loop_report(&status, |r| r.sessions.len() == 3).await;
+    let row = |report: &mqttxchange::status::Report| {
+        report
+            .sessions
+            .iter()
+            .find(|s| s.identity == "destination/shared")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&before).since_boot, row(&after).since_boot);
+    assert_eq!(row(&after).all_time.suspected_loop, 1);
+    // No new egress publish: a second echo proves history also survived reload.
+    b.send.send(1).unwrap();
+    loop_report(&status, |r| row(r).since_boot.suspected_loop == 2).await;
+    assert_eq!((a.connections(), b.connections()), (1, 1));
+    let output = std::fs::read_to_string(log).unwrap();
+    assert_eq!(output.matches("suspected loop;").count(), 1, "{output}");
+    assert!(output.contains("configuration reloaded; snapshot swapped"));
+}

@@ -95,14 +95,54 @@ An indefinitely growing cycle containing a bare `#` filter has its own
 `growing # cycle` diagnostic. Root wildcards never match `$` topics, including in
 cycle analysis; `?` remains literal. Empty topic levels are significant.
 
-`--allow-loops` disables every loop check, including immediate self-loops, and
+`--allow-loops` disables parse-time loop checks, including immediate self-loops, and
 emits `LOOP PROTECTION DISABLED` at WARN. It does not bypass syntax validation.
 Use it deliberately: retained loops can create message storms, and prefixed
 cycles can grow topics without bound. Analysis stops after 128 endpoint nodes or
 100,000 work units (input bytes, edge visits and symbolic work); it emits
 `loop check incomplete` and permits startup. Elementary cycles are checked; loops
 requiring alternation between distinct cycles can be missed. A successful check
-is not a guarantee that the graph is safe. No runtime loop counter exists yet.
+is not a guarantee that the graph is safe. Runtime observation remains enabled,
+including with `--allow-loops`; it is not a substitute for the parse-time check.
+
+### Runtime suspected loops
+
+The session counter `suspected_loop` increments for each ingress arrival whose
+exact topic that **same session** accepted for publish less than **10 seconds**
+ago. The published topic is the rewritten output, not the rule's input topic.
+Pending, rejected and merely queued publishes are not evidence. Admission is not
+a broker acknowledgement, so this is deliberately **a warning, not an error**.
+A legitimate mirror configuration or an independent publisher using the same
+topic can raise it. No message is dropped, blocked, changed or deduplicated by
+the detector; QoS, retain, pacing and routing are unchanged.
+
+The short monotonic-clock window catches quick round trips while avoiding stale
+correlations. Receives never refresh it; successful publish admissions do.
+Per session, history is capped at **1,024 distinct topics** (`TOPIC_CAP`) and
+**1 MiB of topic bytes** (`BYTE_CAP`), plus bounded indexing metadata. These
+limits cover ordinary working sets without allowing high-cardinality or long-topic
+traffic to grow memory indefinitely. The least recently published topic is
+forgotten first (equal timestamps sort by topic). Expiry is checked on ingress
+and accepted publishes, so an idle session may retain its bounded allocation.
+Eviction and expiry intentionally permit false negatives. Different sessions,
+including `unique: true` in/out references, do not share history; changing-topic
+cycles may also go undetected.
+
+`warn` **`suspected loop`** logs `broker`, `session`, `dir=in`, the escaped
+concrete `topic` and `suppressed`, never the payload. It logs once per remembered
+topic, not once per arrival. Re-publishing refreshes the window without resetting
+that warning state. Repeated detections still increment the counter and are
+accumulated in a saturating per-session `suppressed` count, reported and cleared
+when another topic next warns. A topic forgotten by expiry/eviction can warn
+again. There is no periodic summary task; if nothing next warns, the exact
+detections remain in `suspected_loop`.
+
+`status --json` exposes the counter in session `since_boot` and `all_time` rows;
+`/metrics` exposes `mqttxchange_session_suspected_loop_total` with a session label,
+not a topic label. SIGHUP preserves counters, recent history and warning state
+by session identity, including when plan indices change. Normal counter reset
+and persistence semantics apply (see [STATUS.md](STATUS.md)); recent-topic
+history is not persisted across process restarts.
 
 ## Resolved sessions
 
@@ -400,12 +440,12 @@ clamped to 65,535. `None` uses that MQTT maximum. Overlong rewrites are dropped,
 not published. `explain` and `simulate` expose it as `--max-topic-bytes`; it is not
 a YAML field.
 
-Counters are available via `Router::stats()` (no status command yet):
+Counters are available via `Router::stats()`, `status --json` and `/metrics`:
 
 | Scope | Counters/gauges |
 |---|---|
 | Rule | `matched` at receive before ingress shedding; `forwarded` on accepted publish; `throttled_delayed` once when an entry first waits at a gate's head (can count once in each direction); `dropped_queue_full` at either gate; `publish_errors` on each failed admission; `dropped_topic_too_long`; `retained_prefix_suppressed` only for a nonempty prefix; optional `last_forwarded_at`, `last_drop_at` in Unix milliseconds |
-| Session | `received` including nonmatches; `published` on admission; `connects`, `disconnects` on reported state transitions; optional `connected_since`; `current_queue_depth` = `ingress_queue_depth` + `egress_queue_depth` (not in-flight packets); `dropped_queue_full` per evicted entry; `throttled_delayed` per delayed head; `suspected_loop` reserved at zero |
+| Session | `received` including nonmatches; `published` on admission; `connects`, `disconnects` on reported state transitions; optional `connected_since`; `current_queue_depth` = `ingress_queue_depth` + `egress_queue_depth` (not in-flight packets); `dropped_queue_full` per evicted entry; `throttled_delayed` per delayed head; `suspected_loop` for recently published topics received by the same session (see above) |
 
 Ingress drops are charged to every rule matching the evicted message. Egress
 drops are charged to the rule that produced the evicted delivery, not the new
