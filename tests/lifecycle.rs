@@ -82,38 +82,8 @@ impl Peer {
                     };
                     match header >> 4 {
                         8 | 10 => {
-                            // Test peers receive no subscription properties.
-                            assert_eq!(bytes[2], 0);
-                            let mut cursor = 3;
-                            let mut paths = Vec::new();
-                            while cursor < bytes.len() {
-                                let n = usize::from(u16::from_be_bytes([
-                                    bytes[cursor],
-                                    bytes[cursor + 1],
-                                ]));
-                                cursor += 2;
-                                paths.push(
-                                    String::from_utf8(bytes[cursor..cursor + n].to_vec()).unwrap(),
-                                );
-                                cursor += n;
-                                if header >> 4 == 8 {
-                                    assert_eq!(
-                                        bytes[cursor] & 0x0b,
-                                        0x0a,
-                                        "QoS 2 and retain-as-published"
-                                    );
-                                    cursor += 1;
-                                }
-                            }
                             let subscribing = header >> 4 == 8;
-                            let mut reply = vec![
-                                if subscribing { 0x90 } else { 0xb0 },
-                                u8::try_from(3 + paths.len()).unwrap(),
-                                bytes[0],
-                                bytes[1],
-                                0,
-                            ];
-                            reply.extend(vec![if subscribing { 2 } else { 0 }; paths.len()]);
+                            let (paths, reply) = subscription_reply(header, &bytes);
                             {
                                 let mut observed = state.lock().unwrap();
                                 if subscribing {
@@ -181,6 +151,33 @@ async fn packet(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<(u8,
     socket.read_exact(&mut bytes).await.ok()?;
     Some((header, bytes))
 }
+fn subscription_reply(header: u8, bytes: &[u8]) -> (Vec<String>, Vec<u8>) {
+    // Test peers receive no subscription properties.
+    assert_eq!(bytes[2], 0);
+    let mut cursor = 3;
+    let mut paths = Vec::new();
+    while cursor < bytes.len() {
+        let n = usize::from(u16::from_be_bytes([bytes[cursor], bytes[cursor + 1]]));
+        cursor += 2;
+        paths.push(String::from_utf8(bytes[cursor..cursor + n].to_vec()).unwrap());
+        cursor += n;
+        if header >> 4 == 8 {
+            assert_eq!(bytes[cursor] & 0x0b, 0x0a, "QoS 2 and retain-as-published");
+            cursor += 1;
+        }
+    }
+    let subscribing = header >> 4 == 8;
+    let mut reply = vec![
+        if subscribing { 0x90 } else { 0xb0 },
+        u8::try_from(3 + paths.len()).unwrap(),
+        bytes[0],
+        bytes[1],
+        0,
+    ];
+    reply.extend(vec![if subscribing { 2 } else { 0 }; paths.len()]);
+    (paths, reply)
+}
+
 struct Files {
     temp: tempfile::TempDir,
 }
