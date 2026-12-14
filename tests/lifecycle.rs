@@ -77,40 +77,69 @@ impl Peer {
                             result = &mut incoming => break result,
                         }
                     };
-                    let Some((header, bytes)) = incoming else { break };
+                    let Some((header, bytes)) = incoming else {
+                        break;
+                    };
                     match header >> 4 {
-                                8 | 10 => {
-                                    // Test peers receive no subscription properties.
-                                    assert_eq!(bytes[2], 0);
-                                    let mut cursor = 3;
-                                    let mut paths = Vec::new();
-                                    while cursor < bytes.len() {
-                                        let n = usize::from(u16::from_be_bytes([bytes[cursor], bytes[cursor + 1]]));
-                                        cursor += 2;
-                                        paths.push(String::from_utf8(bytes[cursor..cursor + n].to_vec()).unwrap());
-                                        cursor += n;
-                                        if header >> 4 == 8 {
-                                            assert_eq!(bytes[cursor] & 0x0b, 0x0a, "QoS 2 and retain-as-published");
-                                            cursor += 1;
-                                        }
-                                    }
-                                    let subscribing = header >> 4 == 8;
-                                    let mut reply = vec![if subscribing { 0x90 } else { 0xb0 }, u8::try_from(3 + paths.len()).unwrap(), bytes[0], bytes[1], 0];
-                                    reply.extend(vec![if subscribing { 2 } else { 0 }; paths.len()]);
-                                    {
-                                        let mut observed = state.lock().unwrap();
-                                        if subscribing { observed.subscriptions.extend(paths); }
-                                        else { observed.unsubscriptions.extend(paths); }
-                                    }
-                                    writer.write_all(&reply).await.unwrap();
+                        8 | 10 => {
+                            // Test peers receive no subscription properties.
+                            assert_eq!(bytes[2], 0);
+                            let mut cursor = 3;
+                            let mut paths = Vec::new();
+                            while cursor < bytes.len() {
+                                let n = usize::from(u16::from_be_bytes([
+                                    bytes[cursor],
+                                    bytes[cursor + 1],
+                                ]));
+                                cursor += 2;
+                                paths.push(
+                                    String::from_utf8(bytes[cursor..cursor + n].to_vec()).unwrap(),
+                                );
+                                cursor += n;
+                                if header >> 4 == 8 {
+                                    assert_eq!(
+                                        bytes[cursor] & 0x0b,
+                                        0x0a,
+                                        "QoS 2 and retain-as-published"
+                                    );
+                                    cursor += 1;
                                 }
-                                3 => {
-                                    let n = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
-                                    state.lock().unwrap().topics.push(String::from_utf8(bytes[2..2+n].to_vec()).unwrap());
+                            }
+                            let subscribing = header >> 4 == 8;
+                            let mut reply = vec![
+                                if subscribing { 0x90 } else { 0xb0 },
+                                u8::try_from(3 + paths.len()).unwrap(),
+                                bytes[0],
+                                bytes[1],
+                                0,
+                            ];
+                            reply.extend(vec![if subscribing { 2 } else { 0 }; paths.len()]);
+                            {
+                                let mut observed = state.lock().unwrap();
+                                if subscribing {
+                                    observed.subscriptions.extend(paths);
+                                } else {
+                                    observed.unsubscriptions.extend(paths);
                                 }
-                                12 => { writer.write_all(&[0xd0, 0]).await.unwrap(); }
-                                14 => { state.lock().unwrap().disconnects += 1; break; }
-                                _ => {}
+                            }
+                            writer.write_all(&reply).await.unwrap();
+                        }
+                        3 => {
+                            let n = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+                            state
+                                .lock()
+                                .unwrap()
+                                .topics
+                                .push(String::from_utf8(bytes[2..2 + n].to_vec()).unwrap());
+                        }
+                        12 => {
+                            writer.write_all(&[0xd0, 0]).await.unwrap();
+                        }
+                        14 => {
+                            state.lock().unwrap().disconnects += 1;
+                            break;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -211,7 +240,9 @@ async fn drive_until(
         assert!(
             tokio::time::Instant::now() < deadline,
             "timed out waiting for {description}; brokers={:?}; stats={:?}; queued={:?}",
-            runtime.broker_status(), runtime.router().stats(), runtime.router().queued()
+            runtime.broker_status(),
+            runtime.router().stats(),
+            runtime.router().queued()
         );
     }
 }
@@ -221,7 +252,8 @@ async fn ready(runtime: &mut Runtime) {
     drive_until(runtime, "all broker subscriptions ready", |r| {
         let (ready, total) = r.broker_status();
         ready == total
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -237,7 +269,9 @@ async fn drive_waits_for_delayed_connack() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "runtime.run() returned early while waiting for forced post-shutdown exit: Err(Transports { expected: 2, actual: 0 })")]
+#[should_panic(
+    expected = "runtime.run() returned early while waiting for forced post-shutdown exit: Err(Transports { expected: 2, actual: 0 })"
+)]
 async fn drive_reports_actual_early_exit() {
     let a = Peer::new().await;
     let b = Peer::new().await;
@@ -258,9 +292,12 @@ async fn setup() -> (Peer, Peer, Files, Runtime) {
     assert_eq!(runtime.broker_status(), (2, 2));
     a.send.send(5).unwrap();
     // Both admission accounting and the complete destination packet are required.
-    drive_until(&mut runtime, "five admissions and first wire delivery", |r| {
-        r.router().stats().rules[0].matched == 5 && b.topics() == ["test/0"]
-    }).await;
+    drive_until(
+        &mut runtime,
+        "five admissions and first wire delivery",
+        |r| r.router().stats().rules[0].matched == 5 && b.topics() == ["test/0"],
+    )
+    .await;
     assert_eq!(b.topics(), ["test/0"]);
     assert_eq!(runtime.router().queued().len(), 4);
     (a, b, files, runtime)
@@ -341,9 +378,12 @@ async fn unchanged_and_policy_only_keep_connection_and_exact_queued_messages() {
         queued,
         "throttle-only reload preserves the entire FIFO"
     );
-    drive_until(&mut runtime, "replacement limiter's first wire delivery", |_| {
-        b.topics() == ["test/0", "test/1"]
-    }).await;
+    drive_until(
+        &mut runtime,
+        "replacement limiter's first wire delivery",
+        |_| b.topics() == ["test/0", "test/1"],
+    )
+    .await;
     assert_eq!(
         b.topics(),
         ["test/0", "test/1"],
@@ -538,14 +578,20 @@ async fn removed_session_drain_does_not_consume_surviving_ingress() {
     next.rules[0].output = "other".to_owned();
     a.send.send(1).unwrap();
     // The surviving peer has written the extra ingress before removal starts.
-    wait_for("surviving peer write", || a.observed.lock().unwrap().sent == 6).await;
+    wait_for("surviving peer write", || {
+        a.observed.lock().unwrap().sent == 6
+    })
+    .await;
     runtime
         .reload(Arc::new(next), Duration::from_millis(100))
         .await
         .unwrap();
-    drive_until(&mut runtime, "surviving ingress delivered after removal", |_| {
-        c.topics() == ["test/0"]
-    }).await;
+    drive_until(
+        &mut runtime,
+        "surviving ingress delivered after removal",
+        |_| c.topics() == ["test/0"],
+    )
+    .await;
     assert_eq!(c.topics(), ["test/0"]);
     assert_eq!((a.connections(), a.disconnects()), (1, 0));
     b.wait_disconnect().await;
@@ -562,22 +608,24 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
     let files = Files::new(port, other.local_addr().unwrap().port());
     let path = files.temp.path().join("notify.sock");
     let receiver = tokio::net::UnixDatagram::bind(&path).unwrap();
-    let mut child = LoopService(Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
-        .arg("--brokers")
-        .arg(files.brokers())
-        .arg("--rules")
-        .arg(files.rules())
-        .args(["--drain-timeout", "1ms"])
-        .env("NOTIFY_SOCKET", &path)
-        .env("XDG_RUNTIME_DIR", files.temp.path())
-        .env("WATCHDOG_USEC", "200000")
-        .env_remove("WATCHDOG_PID")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap());
-    let mut seen = Vec::new();
     let started = tokio::time::Instant::now();
+    let mut child = LoopService(
+        Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+            .arg("--brokers")
+            .arg(files.brokers())
+            .arg("--rules")
+            .arg(files.rules())
+            .args(["--drain-timeout", "1ms"])
+            .env("NOTIFY_SOCKET", &path)
+            .env("XDG_RUNTIME_DIR", files.temp.path())
+            .env("WATCHDOG_USEC", "200000")
+            .env_remove("WATCHDOG_PID")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut seen = Vec::new();
     let mut ticks = Vec::new();
     tokio::time::timeout(WAIT, async {
         loop {
@@ -594,7 +642,9 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("timed out waiting for READY and watchdog notifications; seen={seen:?}"));
+    .unwrap_or_else(|_| {
+        panic!("timed out waiting for READY and watchdog notifications; seen={seen:?}")
+    });
     assert!(seen.iter().any(|s| s == "READY=1"));
     assert!(seen.iter().any(|s| s == "STATUS=0/2 brokers connected"));
     // Bound the cumulative tick count from before receiving, not inter-receive
@@ -629,26 +679,28 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     let files = Files::new(a.port, b.port);
     let log = files.temp.path().join("service.log");
     let status_path = files.temp.path().join("service.sock");
-    let mut child = LoopService(Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
-        .args([
-            "--brokers",
-            files.brokers().to_str().unwrap(),
-            "--rules",
-            files.rules().to_str().unwrap(),
-            "--client-id-prefix",
-            "signal-test",
-            "--drain-timeout",
-            "100ms",
-        ])
-        .arg("--status-socket")
-        .arg(&status_path)
-        .env_remove("NOTIFY_SOCKET")
-        .env("XDG_RUNTIME_DIR", files.temp.path())
-        .env_remove("RUST_LOG")
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap());
+    let mut child = LoopService(
+        Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+            .args([
+                "--brokers",
+                files.brokers().to_str().unwrap(),
+                "--rules",
+                files.rules().to_str().unwrap(),
+                "--client-id-prefix",
+                "signal-test",
+                "--drain-timeout",
+                "100ms",
+            ])
+            .arg("--status-socket")
+            .arg(&status_path)
+            .env_remove("NOTIFY_SOCKET")
+            .env("XDG_RUNTIME_DIR", files.temp.path())
+            .env_remove("RUST_LOG")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let signal = |name: &str| {
         assert!(
             Command::new("kill")
@@ -660,12 +712,17 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     };
     loop_report(&status_path, "signal service subscriptions ready", |r| {
         r.sessions.len() == 2 && r.sessions.iter().all(|s| s.since_boot.ready)
-    }).await;
+    })
+    .await;
     a.send.send(200).unwrap();
     loop_report(&status_path, "all 200 messages admitted", |r| {
         r.rules[0].since_boot.matched == 200 && r.rules[0].since_boot.forwarded == 1
-    }).await;
-    wait_for("first complete destination publication", || b.topics() == ["test/0"]).await;
+    })
+    .await;
+    wait_for("first complete destination publication", || {
+        b.topics() == ["test/0"]
+    })
+    .await;
     signal("-USR1");
     wait_log(&log, "rule counters").await;
     std::fs::write(files.rules(), "bad: [").unwrap();
@@ -764,7 +821,7 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     })
     .await;
     // Admission precedes the socket write. Wait for the peer's complete packet
-    // before sending, so its select cannot cancel a partially read publication.
+    // before sending, so the echo follows the actual publication on the wire.
     tokio::time::timeout(WAIT, async {
         while b.topics() != ["test/0"] {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -808,7 +865,10 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     assert_eq!(row(&after).all_time.suspected_loop, 1);
     // No new egress publish: a second echo proves history also survived reload.
     b.send.send(1).unwrap();
-    loop_report(&status, "second suspected loop", |r| row(r).since_boot.suspected_loop == 2).await;
+    loop_report(&status, "second suspected loop", |r| {
+        row(r).since_boot.suspected_loop == 2
+    })
+    .await;
     assert_eq!((a.connections(), b.connections()), (1, 1));
     let output = std::fs::read_to_string(log).unwrap();
     assert_eq!(output.matches("suspected loop;").count(), 1, "{output}");
@@ -820,5 +880,6 @@ async fn wait_log(path: &std::path::Path, marker: &str) {
     // Each signal's own effect must be visible before sending the next signal.
     wait_for(marker, || {
         std::fs::read_to_string(path).unwrap().contains(marker)
-    }).await;
+    })
+    .await;
 }
