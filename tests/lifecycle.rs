@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     sync::mpsc,
 };
 
@@ -23,6 +23,7 @@ use tokio::{
 struct Observed {
     connects: usize,
     disconnects: usize,
+    sent: usize,
     topics: Vec<String>,
     subscriptions: Vec<String>,
     unsubscriptions: Vec<String>,
@@ -40,6 +41,9 @@ impl Drop for Peer {
 }
 impl Peer {
     async fn new() -> Self {
+        Self::delayed(Duration::ZERO).await
+    }
+    async fn delayed(connack_delay: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let observed = Arc::new(Mutex::new(Observed::default()));
@@ -50,21 +54,31 @@ impl Peer {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 assert_eq!(packet(&mut socket).await.unwrap().0, 0x10);
                 state.lock().unwrap().connects += 1;
+                // Fault injection only: readiness never depends on this delay.
+                tokio::time::sleep(connack_delay).await;
                 socket.write_all(&[0x20, 3, 0, 0, 0]).await.unwrap();
+                let (mut reader, mut writer) = socket.into_split();
                 loop {
-                    tokio::select! {
+                    // Keep a partially read packet alive when an outbound command wins.
+                    let incoming = packet(&mut reader);
+                    tokio::pin!(incoming);
+                    let incoming = loop {
+                        tokio::select! {
                         count = receive.recv() => {
                             let Some(count) = count else { return };
                             for index in 0..count {
                                 let topic = format!("test/{index}");
                                 let mut bytes = vec![0x30, u8::try_from(topic.len() + 3).unwrap(), 0, u8::try_from(topic.len()).unwrap()];
                                 bytes.extend_from_slice(topic.as_bytes()); bytes.push(0);
-                                if socket.write_all(&bytes).await.is_err() { break; }
+                                if writer.write_all(&bytes).await.is_err() { break; }
+                                state.lock().unwrap().sent += 1;
                             }
                         }
-                        incoming = packet(&mut socket) => {
-                            let Some((header, bytes)) = incoming else { break };
-                            match header >> 4 {
+                            result = &mut incoming => break result,
+                        }
+                    };
+                    let Some((header, bytes)) = incoming else { break };
+                    match header >> 4 {
                                 8 | 10 => {
                                     // Test peers receive no subscription properties.
                                     assert_eq!(bytes[2], 0);
@@ -88,17 +102,15 @@ impl Peer {
                                         if subscribing { observed.subscriptions.extend(paths); }
                                         else { observed.unsubscriptions.extend(paths); }
                                     }
-                                    socket.write_all(&reply).await.unwrap();
+                                    writer.write_all(&reply).await.unwrap();
                                 }
                                 3 => {
                                     let n = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
                                     state.lock().unwrap().topics.push(String::from_utf8(bytes[2..2+n].to_vec()).unwrap());
                                 }
-                                12 => { socket.write_all(&[0xd0, 0]).await.unwrap(); }
+                                12 => { writer.write_all(&[0xd0, 0]).await.unwrap(); }
                                 14 => { state.lock().unwrap().disconnects += 1; break; }
                                 _ => {}
-                            }
-                        }
                     }
                 }
             }
@@ -117,19 +129,14 @@ impl Peer {
         self.observed.lock().unwrap().disconnects
     }
     async fn wait_disconnect(&self) {
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while self.disconnects() == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for("peer DISCONNECT", || self.disconnects() > 0).await;
     }
+
     fn topics(&self) -> Vec<String> {
         self.observed.lock().unwrap().topics.clone()
     }
 }
-async fn packet(socket: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+async fn packet(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<(u8, Vec<u8>)> {
     let header = socket.read_u8().await.ok()?;
     let mut length = 0usize;
     let mut multiplier = 1;
@@ -153,7 +160,7 @@ impl Files {
         let this = Self {
             temp: tempfile::tempdir().unwrap(),
         };
-        std::fs::write(this.brokers(), format!("brokers:\n- name: source\n  host: 127.0.0.1\n  port: {a}\n  queue: 1000\n- name: destination\n  host: 127.0.0.1\n  port: {b}\n  throttle: 1/5s\n  queue: 1000\n")).unwrap();
+        std::fs::write(this.brokers(), format!("brokers:\n- name: source\n  host: 127.0.0.1\n  port: {a}\n  queue: 1000\n- name: destination\n  host: 127.0.0.1\n  port: {b}\n  throttle: 1/1h\n  queue: 1000\n")).unwrap();
         std::fs::write(
             this.rules(),
             "rules:\n- in: source\n  out: destination\n  topic: test/#\n",
@@ -171,22 +178,89 @@ impl Files {
         Arc::new(Snapshot::load(&self.brokers(), &self.rules()).unwrap())
     }
 }
-async fn drive(runtime: &mut Runtime) {
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), runtime.run())
-            .await
-            .is_err()
-    );
+// Deadlines are failure guards, not latency assertions. The hour-long fixture
+// bucket separates queue retention from wall-clock refill throughout these waits.
+const WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(5);
+
+async fn wait_for(description: &str, condition: impl Fn() -> bool) {
+    tokio::time::timeout(WAIT, async {
+        while !condition() {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {description}"));
 }
+
+async fn drive_until(
+    runtime: &mut Runtime,
+    description: &str,
+    condition: impl Fn(&Runtime) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        // The slice only lends back the runtime borrow for inspection. An elapsed
+        // slice proves nothing: only the named predicate completes this wait.
+        if let Ok(outcome) = tokio::time::timeout(POLL, runtime.run()).await {
+            panic!("runtime.run() returned early while waiting for {description}: {outcome:?}");
+        }
+        if condition(runtime) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {description}; brokers={:?}; stats={:?}; queued={:?}",
+            runtime.broker_status(), runtime.router().stats(), runtime.router().queued()
+        );
+    }
+}
+
+async fn ready(runtime: &mut Runtime) {
+    // Full SUBACK readiness, not just CONNECT or a peer-side write.
+    drive_until(runtime, "all broker subscriptions ready", |r| {
+        let (ready, total) = r.broker_status();
+        ready == total
+    }).await;
+}
+
+#[tokio::test]
+async fn drive_waits_for_delayed_connack() {
+    // Deterministically exceed the removed 80ms window; this is fault injection,
+    // not a sleep used as evidence that the runtime is ready.
+    let a = Peer::delayed(Duration::from_millis(200)).await;
+    let b = Peer::new().await;
+    let files = Files::new(a.port, b.port);
+    let mut runtime = Runtime::from_snapshot(files.snapshot(), "delayed").unwrap();
+    ready(&mut runtime).await;
+    assert_eq!(runtime.broker_status(), (2, 2));
+}
+
+#[tokio::test]
+#[should_panic(expected = "runtime.run() returned early while waiting for forced post-shutdown exit: Err(Transports { expected: 2, actual: 0 })")]
+async fn drive_reports_actual_early_exit() {
+    let a = Peer::new().await;
+    let b = Peer::new().await;
+    let files = Files::new(a.port, b.port);
+    let mut runtime = Runtime::from_snapshot(files.snapshot(), "exit").unwrap();
+    // Shutdown clears transports but keeps the plan: running it again produces
+    // a real RouterError, without changing production code or fabricating output.
+    runtime.shutdown(Duration::ZERO).await.unwrap();
+    drive_until(&mut runtime, "forced post-shutdown exit", |_| false).await;
+}
+
 async fn setup() -> (Peer, Peer, Files, Runtime) {
     let a = Peer::new().await;
     let b = Peer::new().await;
     let files = Files::new(a.port, b.port);
     let mut runtime = Runtime::from_snapshot(files.snapshot(), "life").unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!(runtime.broker_status(), (2, 2));
     a.send.send(5).unwrap();
-    drive(&mut runtime).await;
+    // Both admission accounting and the complete destination packet are required.
+    drive_until(&mut runtime, "five admissions and first wire delivery", |r| {
+        r.router().stats().rules[0].matched == 5 && b.topics() == ["test/0"]
+    }).await;
     assert_eq!(b.topics(), ["test/0"]);
     assert_eq!(runtime.router().queued().len(), 4);
     (a, b, files, runtime)
@@ -202,7 +276,7 @@ async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
     narrow.topic = "test/+".into();
     initial.rules.push(narrow.clone());
     let mut runtime = Runtime::from_snapshot(Arc::new(initial.clone()), "cover").unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!(a.observed.lock().unwrap().subscriptions, ["test/#"]);
 
     // Removing the broad rule must restore the previously covered narrow one.
@@ -212,7 +286,7 @@ async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
         .reload(Arc::new(next), Duration::from_millis(20))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     {
         let observed = a.observed.lock().unwrap();
         assert_eq!(observed.subscriptions, ["test/#", "test/+"]);
@@ -223,14 +297,14 @@ async fn reload_reconciles_reduced_subscriptions_on_the_wire() {
         .reload(Arc::new(initial.clone()), Duration::from_millis(20))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     // A covered-only edit changes routing, not subscriptions or connections.
     initial.rules[1].topic = "test/+/temp".into();
     runtime
         .reload(Arc::new(initial), Duration::from_millis(20))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     let observed = a.observed.lock().unwrap();
     assert_eq!(observed.subscriptions, ["test/#", "test/+", "test/#"]);
     assert_eq!(observed.unsubscriptions, ["test/#", "test/+"]);
@@ -252,12 +326,12 @@ async fn unchanged_and_policy_only_keep_connection_and_exact_queued_messages() {
         .unwrap();
     assert_eq!(runtime.router().queued(), queued);
     assert_eq!(runtime.router().stats(), &stats);
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!(b.connections(), 1);
     assert_eq!(b.disconnects(), 0);
     assert_eq!(b.topics(), ["test/0"]);
     let mut next = (*files.snapshot()).clone();
-    next.brokers[1].throttle = "1/10s".parse::<Throttle>().unwrap();
+    next.brokers[1].throttle = "1/2h".parse::<Throttle>().unwrap();
     runtime
         .reload(Arc::new(next), Duration::from_millis(20))
         .await
@@ -267,7 +341,9 @@ async fn unchanged_and_policy_only_keep_connection_and_exact_queued_messages() {
         queued,
         "throttle-only reload preserves the entire FIFO"
     );
-    drive(&mut runtime).await;
+    drive_until(&mut runtime, "replacement limiter's first wire delivery", |_| {
+        b.topics() == ["test/0", "test/1"]
+    }).await;
     assert_eq!(
         b.topics(),
         ["test/0", "test/1"],
@@ -304,7 +380,7 @@ async fn unchanged_and_policy_only_keep_connection_and_exact_queued_messages() {
             .collect::<Vec<_>>(),
         [3, 4]
     );
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!((b.connections(), b.disconnects()), (1, 0));
     assert_eq!(runtime.router().stats().sessions[0].disconnects, 0);
 }
@@ -319,7 +395,7 @@ async fn changed_endpoint_and_credentials_close_old_connection_and_reopen() {
         .reload(Arc::new(next), Duration::from_millis(20))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     b.wait_disconnect().await;
     assert_eq!(b.disconnects(), 1);
     assert_eq!(replacement.connections(), 1);
@@ -333,7 +409,7 @@ async fn changed_endpoint_and_credentials_close_old_connection_and_reopen() {
         .reload(Arc::new(next), Duration::from_millis(20))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!(replacement.connections(), 2);
     assert_eq!(replacement.disconnects(), 1);
     assert_eq!(runtime.router().stats().sessions[0].disconnects, 2);
@@ -363,7 +439,7 @@ async fn removed_drains_bounded_and_added_session_starts_without_connecting_at_p
         .await
         .unwrap();
     assert_eq!(added.connections(), 0, "preparation never opens a socket");
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!(added.connections(), 1);
     assert_eq!(b.connections(), 2);
 }
@@ -415,7 +491,7 @@ async fn bad_reload_of_either_file_or_tls_material_changes_nothing_and_logs_erro
     assert_eq!(runtime.router().queued(), queued);
     assert_eq!(runtime.router().stats(), &stats);
     assert_eq!(capture.lines("reload rejected").len(), 3);
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!((b.connections(), b.disconnects()), (1, 0));
 }
 
@@ -447,7 +523,7 @@ async fn zero_live_counters_preserves_gauges_queues_and_connections() {
     assert_eq!(runtime.router().stats().sessions[0].connected_since, since);
     assert_eq!(runtime.router().stats().sessions[0].current_queue_depth, 4);
     assert_eq!(runtime.router().queued(), queued);
-    drive(&mut runtime).await;
+    ready(&mut runtime).await;
     assert_eq!((b.connections(), b.disconnects()), (1, 0));
 }
 
@@ -461,12 +537,15 @@ async fn removed_session_drain_does_not_consume_surviving_ingress() {
     next.brokers[1].throttle = Throttle::Unlimited;
     next.rules[0].output = "other".to_owned();
     a.send.send(1).unwrap();
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // The surviving peer has written the extra ingress before removal starts.
+    wait_for("surviving peer write", || a.observed.lock().unwrap().sent == 6).await;
     runtime
         .reload(Arc::new(next), Duration::from_millis(100))
         .await
         .unwrap();
-    drive(&mut runtime).await;
+    drive_until(&mut runtime, "surviving ingress delivered after removal", |_| {
+        c.topics() == ["test/0"]
+    }).await;
     assert_eq!(c.topics(), ["test/0"]);
     assert_eq!((a.connections(), a.disconnects()), (1, 0));
     b.wait_disconnect().await;
@@ -483,7 +562,7 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
     let files = Files::new(port, other.local_addr().unwrap().port());
     let path = files.temp.path().join("notify.sock");
     let receiver = tokio::net::UnixDatagram::bind(&path).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+    let mut child = LoopService(Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
         .arg("--brokers")
         .arg(files.brokers())
         .arg("--rules")
@@ -496,10 +575,11 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap());
     let mut seen = Vec::new();
+    let started = tokio::time::Instant::now();
     let mut ticks = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             let mut bytes = [0; 256];
             let n = receiver.recv(&mut bytes).await.unwrap();
@@ -514,27 +594,29 @@ async fn process_notifies_ready_with_down_brokers_watchdog_and_sigint_exit_zero(
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("timed out waiting for READY and watchdog notifications; seen={seen:?}"));
     assert!(seen.iter().any(|s| s == "READY=1"));
     assert!(seen.iter().any(|s| s == "STATUS=0/2 brokers connected"));
-    assert!(ticks[1].duration_since(ticks[0]) >= Duration::from_millis(70));
+    // Bound the cumulative tick count from before receiving, not inter-receive
+    // spacing: a loaded reader may drain several already queued notifications.
+    assert!(ticks.len() as u128 <= 1 + (started.elapsed().as_millis() + 30) / 100);
     assert!(
         Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
+            .args(["-INT", &child.0.id().to_string()])
             .status()
             .unwrap()
             .success()
     );
-    let status = tokio::time::timeout(Duration::from_secs(3), async {
+    let status = tokio::time::timeout(WAIT, async {
         loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for signalled child exit");
     assert_eq!(status.code(), Some(0));
 }
 
@@ -546,7 +628,8 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
     let b = Peer::new().await;
     let files = Files::new(a.port, b.port);
     let log = files.temp.path().join("service.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
+    let status_path = files.temp.path().join("service.sock");
+    let mut child = LoopService(Command::new(env!("CARGO_BIN_EXE_mqttxchange"))
         .args([
             "--brokers",
             files.brokers().to_str().unwrap(),
@@ -557,43 +640,50 @@ async fn process_signals_dump_reset_bad_reload_paced_drain_and_exit_zero() {
             "--drain-timeout",
             "100ms",
         ])
+        .arg("--status-socket")
+        .arg(&status_path)
         .env_remove("NOTIFY_SOCKET")
         .env("XDG_RUNTIME_DIR", files.temp.path())
         .env_remove("RUST_LOG")
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
-        .unwrap();
+        .unwrap());
     let signal = |name: &str| {
         assert!(
             Command::new("kill")
-                .args([name, &child.id().to_string()])
+                .args([name, &child.0.id().to_string()])
                 .status()
                 .unwrap()
                 .success()
         );
     };
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    loop_report(&status_path, "signal service subscriptions ready", |r| {
+        r.sessions.len() == 2 && r.sessions.iter().all(|s| s.since_boot.ready)
+    }).await;
     a.send.send(200).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    loop_report(&status_path, "all 200 messages admitted", |r| {
+        r.rules[0].since_boot.matched == 200 && r.rules[0].since_boot.forwarded == 1
+    }).await;
+    wait_for("first complete destination publication", || b.topics() == ["test/0"]).await;
     signal("-USR1");
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    wait_log(&log, "rule counters").await;
     std::fs::write(files.rules(), "bad: [").unwrap();
     signal("-HUP");
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    wait_log(&log, "reload rejected").await;
     signal("-USR2");
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    wait_log(&log, "live counters reset").await;
     signal("-TERM");
-    let status = tokio::time::timeout(Duration::from_secs(3), async {
+    let status = tokio::time::timeout(WAIT, async {
         loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for signalled child exit");
     assert_eq!(status.code(), Some(0));
     assert_eq!(b.topics(), ["test/0"]);
     b.wait_disconnect().await;
@@ -619,10 +709,11 @@ impl Drop for LoopService {
 #[cfg(unix)]
 async fn loop_report(
     path: &std::path::Path,
+    description: &str,
     condition: impl Fn(&mqttxchange::status::Report) -> bool,
 ) -> mqttxchange::status::Report {
     // A status predicate proves the router observed the event, not just a peer write.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if let Ok(report) = mqttxchange::status::socket::fetch(path).await
                 && condition(&report)
@@ -633,7 +724,7 @@ async fn loop_report(
         }
     })
     .await
-    .expect("router status predicate was not reached")
+    .unwrap_or_else(|_| panic!("timed out waiting for {description}"))
 }
 
 #[cfg(unix)]
@@ -661,14 +752,12 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
             .spawn()
             .unwrap(),
     );
-    loop_report(&status, |r| {
-        r.sessions
-            .iter()
-            .all(|s| s.since_boot.connected_since.is_some())
+    loop_report(&status, "loop service subscriptions ready", |r| {
+        r.sessions.len() == 2 && r.sessions.iter().all(|s| s.since_boot.ready)
     })
     .await;
     a.send.send(1).unwrap();
-    loop_report(&status, |r| {
+    loop_report(&status, "loop publication accounting", |r| {
         r.sessions
             .iter()
             .any(|s| s.identity == "destination/shared" && s.since_boot.published == 1)
@@ -676,7 +765,7 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     .await;
     // Admission precedes the socket write. Wait for the peer's complete packet
     // before sending, so its select cannot cancel a partially read publication.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while b.topics() != ["test/0"] {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -684,7 +773,7 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     .await
     .expect("destination peer did not read the complete publication");
     b.send.send(1).unwrap();
-    let before = loop_report(&status, |r| {
+    let before = loop_report(&status, "first suspected loop", |r| {
         r.sessions.iter().any(|s| s.since_boot.suspected_loop == 1)
     })
     .await;
@@ -706,7 +795,7 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
             .unwrap()
             .success()
     );
-    let after = loop_report(&status, |r| r.sessions.len() == 3).await;
+    let after = loop_report(&status, "reloaded session plan", |r| r.sessions.len() == 3).await;
     let row = |report: &mqttxchange::status::Report| {
         report
             .sessions
@@ -719,9 +808,17 @@ async fn runtime_loop_counter_and_history_survive_sighup_with_shifted_session_in
     assert_eq!(row(&after).all_time.suspected_loop, 1);
     // No new egress publish: a second echo proves history also survived reload.
     b.send.send(1).unwrap();
-    loop_report(&status, |r| row(r).since_boot.suspected_loop == 2).await;
+    loop_report(&status, "second suspected loop", |r| row(r).since_boot.suspected_loop == 2).await;
     assert_eq!((a.connections(), b.connections()), (1, 1));
     let output = std::fs::read_to_string(log).unwrap();
     assert_eq!(output.matches("suspected loop;").count(), 1, "{output}");
     assert!(output.contains("configuration reloaded; snapshot swapped"));
+}
+
+#[cfg(unix)]
+async fn wait_log(path: &std::path::Path, marker: &str) {
+    // Each signal's own effect must be visible before sending the next signal.
+    wait_for(marker, || {
+        std::fs::read_to_string(path).unwrap().contains(marker)
+    }).await;
 }
