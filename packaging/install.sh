@@ -44,14 +44,14 @@ if [[ -e $dropin || -L $dropin ]]; then
     while IFS= read -r line || [[ -n $line ]]; do
         case $line in
             '[Service]') $seen_section && fail 'duplicate drop-in section'; seen_section=true ;;
-            User=*) $seen_section && ! $seen_user || fail 'invalid drop-in user'; seen_user=true
+            User=*) if ! $seen_section || $seen_user; then fail 'invalid drop-in user'; fi; seen_user=true
                 if ! $user_set; then service_user=${line#User=}; fi ;;
-            Group=*) $seen_section && ! $seen_group || fail 'invalid drop-in group'; seen_group=true
+            Group=*) if ! $seen_section || $seen_group; then fail 'invalid drop-in group'; fi; seen_group=true
                 if ! $group_set; then service_group=${line#Group=}; fi ;;
             *) fail 'unrecognized managed account drop-in; review it before installing' ;;
         esac
     done < "$dropin"
-    $seen_user && $seen_group || fail 'incomplete managed account drop-in'
+    if ! $seen_user || ! $seen_group; then fail 'incomplete managed account drop-in'; fi
 fi
 # Conservative names prevent option injection and shell/systemd expansion.
 [[ $service_user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail 'invalid service user name'
