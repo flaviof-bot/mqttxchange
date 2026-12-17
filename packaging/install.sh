@@ -8,7 +8,7 @@ cleanup() {
     local rc=$?
     trap - EXIT
     if [[ -n $work ]]; then
-        rm -f -- "$work/mqttxchange" "$work/mqttxchange.service" "$work/brokers.yaml" "$work/rules.yaml"
+        rm -f -- "$work/mqttxchange" "$work/mqttxchange.service" "$work/10-user.conf"
         rmdir -- "$work"
     fi
     if (( rc != 0 )); then
@@ -18,17 +18,44 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { printf 'install: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: %s [--dry-run] [--config-dir /absolute/path]\n' "$0"; }
+usage() { printf 'usage: %s [--dry-run] [--config-dir /absolute/path] [--user NAME] [--group NAME]\n' "$0"; }
 dry_run=false
 config_dir=/etc/mqttxchange
+service_user=mqttxchange
+service_group=mqttxchange
+user_set=false
+group_set=false
+dropin=/etc/systemd/system/mqttxchange.service.d/10-user.conf
 while (( $# )); do
     case $1 in
         --dry-run) dry_run=true; shift ;;
         --config-dir) (( $# >= 2 )) || fail '--config-dir requires a path'; config_dir=$2; shift 2 ;;
+        --user) (( $# >= 2 )) || fail '--user requires a name'; service_user=$2; user_set=true; shift 2 ;;
+        --group) (( $# >= 2 )) || fail '--group requires a name'; service_group=$2; group_set=true; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; fail "unknown argument: $1" ;;
     esac
 done
+# Preserve our managed override on upgrades without flags. Never source a file.
+# Refuse unknown content rather than guessing the identity used for verification.
+if [[ -e $dropin || -L $dropin ]]; then
+    [[ -f $dropin && ! -L $dropin && -r $dropin ]] || fail 'managed account drop-in must be a readable regular file'
+    seen_user=false; seen_group=false; seen_section=false
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in
+            '[Service]') $seen_section && fail 'duplicate drop-in section'; seen_section=true ;;
+            User=*) $seen_section && ! $seen_user || fail 'invalid drop-in user'; seen_user=true
+                if ! $user_set; then service_user=${line#User=}; fi ;;
+            Group=*) $seen_section && ! $seen_group || fail 'invalid drop-in group'; seen_group=true
+                if ! $group_set; then service_group=${line#Group=}; fi ;;
+            *) fail 'unrecognized managed account drop-in; review it before installing' ;;
+        esac
+    done < "$dropin"
+    $seen_user && $seen_group || fail 'incomplete managed account drop-in'
+fi
+# Conservative names prevent option injection and shell/systemd expansion.
+[[ $service_user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail 'invalid service user name'
+[[ $service_group =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail 'invalid service group name'
 # Deliberately exclude shell/systemd expansion, whitespace and dot components.
 # PrivateTmp/ProtectHome make those locations unusable for the running service.
 [[ $config_dir =~ ^/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+$ ]] || fail 'config directory must be an absolute path of letters, digits, underscores, hyphens and slashes (no trailing slash)'
@@ -79,21 +106,20 @@ verify_binary() {
     local binary=$1 mode
     for mode in --check --probe; do
         as_root systemd-run --quiet --wait --pipe --property=Type=oneshot \
-            --property=User=ff --property=Group=ff \
+            "--property=User=$service_user" "--property=Group=$service_group" \
             "--property=EnvironmentFile=-$config_dir/mqttxchange.env" \
             -- "$binary" --brokers "$config_dir/brokers.yaml" --rules "$config_dir/rules.yaml" "$mode"
     done
 }
 if $dry_run; then
-    printf 'DRY-RUN: require ff:ff, systemd >= 237, build tools, and noninteractive sudo (unless root)\n'
+    printf 'DRY-RUN: require systemd >= 237, build tools, and noninteractive sudo (unless root)\n'
     printf 'DRY-RUN: serialize installer; refuse symlink/non-regular config files\n'
 else
     stage=prerequisites
-    for tool in systemctl systemd-run systemd-analyze install mktemp flock getent realpath; do
+    for tool in systemctl systemd-run systemd-analyze install mktemp flock getent id groupadd useradd realpath; do
         command -v "$tool" >/dev/null || fail "missing required command: $tool"
     done
-    id ff >/dev/null || fail 'required user ff does not exist'
-    getent group ff >/dev/null || fail 'required group ff does not exist'
+
     if (( EUID != 0 )); then sudo -n true || fail 'noninteractive sudo is required'; fi
     read -r _ systemd_version _ < <(systemctl --version)
     if [[ ! $systemd_version =~ ^[0-9]+$ ]] || (( systemd_version < 237 )); then
@@ -111,17 +137,30 @@ fi
 stage=build
 # Fixed target directory prevents caller CARGO_TARGET_DIR from changing the install source.
 run cargo build --release --locked --target-dir "$root/target"
+stage=account
+if $dry_run; then
+    printf 'DRY-RUN: if group %s is absent: groupadd --system -- %s\n' "$service_group" "$service_group"
+    printf 'DRY-RUN: if user %s is absent: useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid %s -- %s\n' "$service_user" "$service_group" "$service_user"
+else
+    if ! getent group "$service_group" >/dev/null; then
+        as_root groupadd --system -- "$service_group"
+    fi
+    if ! id -u "$service_user" >/dev/null 2>&1; then
+        as_root useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$service_group" -- "$service_user"
+    fi
+    [[ $(id -u "$service_user") != 0 ]] || fail 'service user must not be privileged'
+fi
 stage=configuration
-as_root install -d -o root -g ff -m 0750 -- "$config_dir"
+as_root install -d -o 0 -g "$service_group" -m 0750 -- "$config_dir"
 for file in brokers rules; do
     if [[ -e $config_dir/$file.yaml ]]; then
         printf 'install: preserving existing %s/%s.yaml (contents and permissions)\n' "$config_dir" "$file"
     elif $dry_run; then
-        printf 'DRY-RUN: seed %s/%s.yaml from examples/%s.example.yaml at 0640 ff:ff only if absent\n' "$config_dir" "$file" "$file"
+        printf 'DRY-RUN: seed %s/%s.yaml from examples/%s.example.yaml at 0640 %s:%s only if absent\n' "$config_dir" "$file" "$file" "$service_user" "$service_group"
     else
         # Link an already permissioned file into place without overwriting, even if
         # another installer/editor creates the destination after the existence check.
-        as_root install -o ff -g ff -m 0640 "examples/$file.example.yaml" "$config_dir/.$file.seed"
+        as_root install -o "$service_user" -g "$service_group" -m 0640 "examples/$file.example.yaml" "$config_dir/.$file.seed"
         as_root ln -- "$config_dir/.$file.seed" "$config_dir/$file.yaml"
         as_root rm -- "$config_dir/.$file.seed"
         printf 'install: seeded %s/%s.yaml; edit placeholders before deployment can pass\n' "$config_dir" "$file"
@@ -145,12 +184,23 @@ else
     printf '%s\n' "$unit" > "$work/mqttxchange.service"
 fi
 stage=install
-as_root install -d -o root -g root -m 0755 /usr/local/bin
-as_root install -o root -g root -m 0755 "${work:-/staged}/mqttxchange" /usr/local/bin/.mqttxchange.new
+as_root install -d -o 0 -g 0 -m 0755 /usr/local/bin
+as_root install -o 0 -g 0 -m 0755 "${work:-/staged}/mqttxchange" /usr/local/bin/.mqttxchange.new
 as_root mv -f -- /usr/local/bin/.mqttxchange.new /usr/local/bin/mqttxchange
-as_root install -o root -g root -m 0644 "${work:-/staged}/mqttxchange.service" /etc/systemd/system/mqttxchange.service
+as_root install -o 0 -g 0 -m 0644 "${work:-/staged}/mqttxchange.service" /etc/systemd/system/mqttxchange.service
+# Keep the shipped unit generic, including on upgrades without flags. Explicit
+# default flags reset this managed file without deleting other operator drop-ins.
+if [[ $service_user != mqttxchange || $service_group != mqttxchange || -e $dropin ]]; then
+    if $dry_run; then
+        printf 'DRY-RUN: write %s: [Service] User=%s Group=%s\n' "$dropin" "$service_user" "$service_group"
+    else
+        printf '[Service]\nUser=%s\nGroup=%s\n' "$service_user" "$service_group" > "$work/10-user.conf"
+    fi
+    as_root install -d -o 0 -g 0 -m 0755 -- "${dropin%/*}"
+    as_root install -o 0 -g 0 -m 0644 "${work:-/staged}/10-user.conf" "$dropin"
+fi
 for helper in reload_config_mqttxchange.sh tail_log_mqttxchange.sh; do
-    as_root install -o root -g root -m 0755 "packaging/$helper" "/usr/local/bin/$helper"
+    as_root install -o 0 -g 0 -m 0755 "packaging/$helper" "/usr/local/bin/$helper"
 done
 stage=activation
 as_root systemctl daemon-reload

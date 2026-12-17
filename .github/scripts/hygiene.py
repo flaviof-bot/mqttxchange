@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import packaging_hygiene
 
 # Build networks from integers: the detector's source must itself pass the scan.
 NETWORKS = tuple(ipaddress.ip_network((base, prefix)) for base, prefix in (
@@ -63,6 +64,7 @@ def literal_credential(value):
 
 
 def findings(text, path=""):
+    yield from packaging_hygiene.findings(text, path)
     for match in IPV4.finditer(text):
         try:
             address = ipaddress.ip_address(match.group())
@@ -103,6 +105,9 @@ def main():
             failed = True
             continue
         text = data.decode("utf-8", errors="replace")
+        if relative in (packaging_hygiene.UNIT, packaging_hygiene.INSTALLER) and path.is_symlink():
+            print(f"hygiene: FAIL {ascii(relative)}: packaging must be a regular file")
+            failed = True
         for offset, category in findings(text, relative):
             line = text.count("\n", 0, offset) + 1
             print(f"hygiene: FAIL {ascii(relative)}:{line}: {category} (value withheld)")

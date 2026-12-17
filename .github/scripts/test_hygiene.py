@@ -18,6 +18,69 @@ def ip(*octets):
 
 
 class HygieneTests(unittest.TestCase):
+    def test_packaging_default_and_each_account_callsite(self):
+        root = SCRIPT.parents[2]
+        installer = (root / hygiene.packaging_hygiene.INSTALLER).read_text()
+        unit = (root / hygiene.packaging_hygiene.UNIT).read_text()
+        self.assertFalse(list(hygiene.findings(installer, hygiene.packaging_hygiene.INSTALLER)))
+        self.assertFalse(list(hygiene.findings(unit, hygiene.packaging_hygiene.UNIT)))
+        for key in ('User', 'Group'):
+            for replacement in ('someoneelse', '', 'mqttxchange\n' + key + '=someoneelse'):
+                changed = unit.replace(key + '=mqttxchange', key + '=' + replacement)
+                self.assertTrue(list(hygiene.findings(changed, hygiene.packaging_hygiene.UNIT)))
+        # Mutate every occurrence independently, not merely one representative
+        # command. Variables in messages/validation are not execution callsites.
+        import re
+        count = 0
+        for match in re.finditer(r'(?m)^.*(?:id -u |getent group |as_root (?:install|useradd|groupadd) |--property=(?:User|Group)=|printf .*\[Service\]).*$', installer):
+            line = match.group()
+            for variable in re.finditer(r'\$service_(?:user|group)', line):
+                start, end = match.start() + variable.start(), match.start() + variable.end()
+                changed = installer[:start] + 'someoneelse' + installer[end:]
+                with self.subTest(line=installer.count('\n', 0, start) + 1):
+                    self.assertTrue(list(hygiene.findings(changed, hygiene.packaging_hygiene.INSTALLER)))
+                count += 1
+        self.assertGreaterEqual(count, 15)
+        for name in ('service_user', 'service_group'):
+            changed = installer.replace(name + '=mqttxchange', name + '=someoneelse')
+            self.assertTrue(list(hygiene.findings(changed, hygiene.packaging_hygiene.INSTALLER)))
+        for command in ('runuser -u someoneelse -- true', 'sudo -u someoneelse true',
+                        'chown someoneelse file', 'id someoneelse', 'getent group someoneelse'):
+            self.assertTrue(list(hygiene.findings(installer + '\n' + command,
+                                                hygiene.packaging_hygiene.INSTALLER)))
+        print(f'packaging hygiene: PASS ({count} independent callsite mutations rejected)')
+
+    def test_packaging_tracked_cli_red_green(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', directory], check=True)
+            paths = (hygiene.packaging_hygiene.UNIT, hygiene.packaging_hygiene.INSTALLER)
+            for name in paths:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((SCRIPT.parents[2] / name).read_bytes())
+            subprocess.run(['git', 'add', *paths], cwd=root, check=True)
+            def run():
+                return subprocess.run([sys.executable, str(SCRIPT)], cwd=root,
+                                      text=True, capture_output=True)
+            self.assertEqual(run().returncode, 0)
+            for name, old, new in (
+                (paths[0], 'User=mqttxchange', 'User=someoneelse'),
+                (paths[1], '--property=User=$service_user', '--property=User=someoneelse'),
+            ):
+                path = root / name
+                original = path.read_text()
+                path.write_text(original.replace(old, new))
+                result = run()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn('someoneelse', result.stdout)
+                path.write_text(original)
+                self.assertEqual(run().returncode, 0)
+            # Untracked files do not belong to this contract.
+            (root / 'untracked.service').write_text('User=someoneelse\n')
+            self.assertEqual(run().returncode, 0)
+            print('packaging hygiene: PASS (tracked CLI clean=0 planted=1 restored=0)')
+
     def test_network_boundaries(self):
         for octets in ((10, 0, 0, 0), (10, 255, 255, 255), (172, 16, 0, 0),
                        (172, 31, 255, 255), (192, 168, 0, 0), (192, 168, 255, 255),

@@ -17,3 +17,11 @@ Exceptions are value-specific, not line or file suppressions:
   Changes to this expression require review of the exception and its tests.
 
 The assignment detector itself is not weakened by these exceptions.
+
+The hygiene step also enforces generic packaging: exactly `mqttxchange` in the
+shipped unit's `User=` and `Group=`, and service identity variables at every
+installer account/ownership call. `packaging_hygiene.py` is a narrow shell-token
+contract, not a general Bash analyzer: new account command forms require review.
+Administrative file ownership uses numeric UID/GID 0, not a named account.
+Mutation tests exercise each account-bearing command and the actual tracked-file
+CLI; no retired account or host name is needed as a denylist entry.

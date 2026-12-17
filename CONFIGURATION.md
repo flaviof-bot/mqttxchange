@@ -354,7 +354,7 @@ EnvironmentFile=/etc/mqttxchange/mqttxchange.env
 ```
 
 This example assumes an existing `mqttxchange` service account; use the actual
-service user (`ff` for the [packaged unit](DEPLOY.md)) in your deployment.
+service user (`mqttxchange` for the [packaged unit](DEPLOY.md)) in your deployment.
 
 That file uses **`MQTTX_HUB_PW=...` assignments**, unlike a raw `.pw` file. Populate
 it privately using systemd's environment-file quoting rules; protect it with

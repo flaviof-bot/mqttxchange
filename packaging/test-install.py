@@ -6,6 +6,8 @@ Never invokes a real service manager or contacts a broker. Unit parsing and
 Rust/application tests are separate checks, not simulated successes here.
 """
 import os
+import pwd
+import grp
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,12 +44,14 @@ elif name == 'systemctl':
         sys.exit(3)
 elif name == 'systemd-run':
     assert '--wait' in args and '--pipe' in args
-    assert '--property=User=ff' in args and '--property=Group=ff' in args
+    user = os.environ.get('MQTTX_TEST_USER', 'mqttxchange')
+    group = os.environ.get('MQTTX_TEST_GROUP', 'mqttxchange')
+    assert '--property=User=' + user in args and '--property=Group=' + group in args
     assert any(a.startswith('--property=EnvironmentFile=-/') for a in args)
     if args[-1] == '--probe' and os.environ.get('MQTTX_TEST_FAIL') == 'probe':
         sys.exit(32)
     command = args[args.index('--') + 1:]
-    sys.exit(subprocess.call(['/usr/sbin/runuser', '-u', 'ff', '--', *command]))
+    sys.exit(subprocess.call(['/usr/sbin/runuser', '-u', user, '-g', group, '--', *command]))
 elif name not in ('systemd-analyze', 'journalctl'):
     sys.exit('unexpected test double')
 '''
@@ -74,9 +78,12 @@ class InstallTests(unittest.TestCase):
                         MQTTX_TEST_LOG=str(self.log))
         # Persistent /etc location is intentionally unlike the rejected /tmp tree.
         self.config = Path('/etc') / self.base.name
-        self.installer = self.repo / 'packaging/install-fauxmo.sh'
+        self.installer = self.repo / 'packaging/install.sh'
+        self.dropin = Path('/etc/systemd/system/mqttxchange.service.d/10-user.conf')
+        self.dropin.unlink(missing_ok=True)
 
     def tearDown(self):
+        self.dropin.unlink(missing_ok=True)
         if self.config.exists():
             shutil.rmtree(self.config)
         self.temp.cleanup()
@@ -118,7 +125,9 @@ class InstallTests(unittest.TestCase):
     def test_bad_arguments(self):
         for args in (('--config-dir',), ('--unknown',), ('--config-dir', '/tmp/config'),
                      ('--config-dir', '/etc/a b'), ('--config-dir', '/etc/../etc/a'),
-                     ('--config-dir', '/etc/%n')):
+                     ('--config-dir', '/etc/%n'), ('--user',), ('--group',),
+                     ('--user', '-bad'), ('--group', 'a b'), ('--user', '0'),
+                     ('--user', 'a\nUser=bad'), ('--group', '%n')):
             with self.subTest(args=args):
                 self.run_install(*args, rc=1)
         self.assertEqual(self.calls(), '')
@@ -132,8 +141,8 @@ class InstallTests(unittest.TestCase):
 
     def test_seed_preserve_render_and_verify(self):
         self.run_install()
-        uid = int(subprocess.check_output(['id', '-u', 'ff'], text=True))
-        gid = int(subprocess.check_output(['getent', 'group', 'ff'], text=True).split(':')[2])
+        uid = int(subprocess.check_output(['id', '-u', 'mqttxchange'], text=True))
+        gid = int(subprocess.check_output(['getent', 'group', 'mqttxchange'], text=True).split(':')[2])
         for name in ('brokers', 'rules'):
             path = self.config / f'{name}.yaml'
             self.assertEqual(path.read_bytes(), (ROOT / 'examples' / f'{name}.example.yaml').read_bytes())
@@ -168,6 +177,62 @@ class InstallTests(unittest.TestCase):
         self.assertNotIn('systemctl daemon-reload', self.calls())
         self.assertEqual(installed.read_bytes() if installed.exists() else None, before)
         self.assertTrue((self.config / 'brokers.yaml').exists())
+
+    def test_custom_user_dropin_and_upgrade_preserve_unit(self):
+        self.env['MQTTX_TEST_USER'] = 'someoneelse'
+        self.env['MQTTX_TEST_GROUP'] = 'servicegroup'
+        source = (self.repo / 'packaging/mqttxchange.service').read_bytes()
+        result = self.run_install('--dry-run', '--user', 'someoneelse', '--group', 'servicegroup')
+        self.assertIn('User=someoneelse Group=servicegroup', result.stdout)
+        self.assertFalse(self.dropin.exists())
+        self.run_install('--user', 'someoneelse', '--group', 'servicegroup')
+        expected = '[Service]\nUser=someoneelse\nGroup=servicegroup\n'
+        self.assertEqual(self.dropin.read_text(), expected)
+        self.assertEqual(self.dropin.stat().st_mode & 0o777, 0o644)
+        installed = Path('/etc/systemd/system/mqttxchange.service').read_text()
+        self.assertEqual(installed, source.decode().replace('/etc/mqttxchange', str(self.config)))
+        self.assertEqual((self.repo / 'packaging/mqttxchange.service').read_bytes(), source)
+        account = pwd.getpwnam('someoneelse')
+        self.assertEqual(account.pw_shell, '/usr/sbin/nologin')
+        self.assertEqual(account.pw_dir, '/nonexistent')
+        self.assertFalse(Path(account.pw_dir).exists())
+        group = grp.getgrnam('servicegroup')
+        self.assertEqual((self.config / 'rules.yaml').stat().st_uid, account.pw_uid)
+        self.assertEqual((self.config / 'rules.yaml').stat().st_gid, group.gr_gid)
+        self.assertEqual(self.config.stat().st_gid, group.gr_gid)
+        self.run_install()  # No flags on upgrade must preserve identity and files.
+        self.assertEqual(self.dropin.read_text(), expected)
+        self.assertEqual(pwd.getpwnam('someoneelse'), account)
+        self.assertEqual(grp.getgrnam('servicegroup'), group)
+        self.assertEqual(Path('/etc/systemd/system/mqttxchange.service').read_text(), installed)
+
+    def test_user_only_and_group_only_are_independent(self):
+        for flag, value, user, group in (
+            ('--user', 'someoneelse', 'someoneelse', 'mqttxchange'),
+            ('--group', 'servicegroup', 'mqttxchange', 'servicegroup'),
+        ):
+            with self.subTest(flag=flag):
+                self.dropin.unlink(missing_ok=True)
+                shutil.rmtree(self.config, ignore_errors=True)
+                self.env.update(MQTTX_TEST_USER=user, MQTTX_TEST_GROUP=group)
+                self.run_install(flag, value)
+                self.assertEqual(self.dropin.read_text(), f'[Service]\nUser={user}\nGroup={group}\n')
+
+    def test_existing_account_is_not_modified(self):
+        subprocess.run(['groupadd', '--system', 'existinggroup'], check=True)
+        subprocess.run(['useradd', '--system', '--no-create-home', '--gid', 'existinggroup',
+                        '--home-dir', '/nonexistent', '--shell', '/bin/false', 'existinguser'], check=True)
+        before = pwd.getpwnam('existinguser')
+        self.env.update(MQTTX_TEST_USER='existinguser', MQTTX_TEST_GROUP='existinggroup')
+        self.run_install('--user', 'existinguser', '--group', 'existinggroup')
+        self.assertEqual(pwd.getpwnam('existinguser'), before)
+
+    def test_invalid_managed_dropin_is_not_executed(self):
+        self.dropin.parent.mkdir(parents=True, exist_ok=True)
+        self.dropin.write_text('[Service]\nUser=$(touch /unexpected)\nGroup=mqttxchange\n')
+        self.run_install('--dry-run', rc=1)
+        self.assertFalse(Path('/unexpected').exists())
+        self.assertEqual(self.calls(), '')
 
     def test_active_failure_is_not_success(self):
         self.env['MQTTX_TEST_FAIL'] = 'active'

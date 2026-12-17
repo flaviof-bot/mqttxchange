@@ -2,8 +2,8 @@
 
 ## Linux service deployment
 
-The supported baseline is Ubuntu 18.04.6 with **systemd 237**, an existing `ff`
-user and `ff` group, and the stable Rust minimum specified by `Cargo.toml`
+The supported baseline is Ubuntu 18.04.6 with **systemd 237** and the stable Rust
+minimum specified by `Cargo.toml`
 (currently 1.88). Deployment is an **operator action on the intended machine**;
 CI and packaging tests do not access it. Build on that machine (or a matching
 ABI environment), not on a newer glibc distribution and then copy its binary.
@@ -18,8 +18,8 @@ Use a trusted, reviewed checkout. Do not run two installers from different
 checkouts concurrently; the lock only serializes one checkout.
 
 ```sh
-packaging/install-fauxmo.sh --dry-run
-packaging/install-fauxmo.sh --config-dir /etc/mqttxchange
+packaging/install.sh --dry-run
+packaging/install.sh --config-dir /etc/mqttxchange
 ```
 
 `--config-dir` defaults to `/etc/mqttxchange`. It must be an absolute path made
@@ -35,16 +35,19 @@ The installer:
 1. Reads the crate's `rust-version`, rejects either tool below it (and rejects
    prerelease versions), and checks prerequisites before any build/system writes.
    `--dry-run` really checks the toolchain, but only prints the remaining actions:
-   it needs neither root nor an existing `ff` account and performs no build,
+   it needs neither root nor an existing `mqttxchange` account and performs no build,
    writes, broker connection or service-manager action.
-2. Runs `cargo build --release --locked --target-dir <checkout>/target`.
-3. Creates the config directory as `0750 root:ff`. Seeds `brokers.yaml` and
-   `rules.yaml` from `examples/*.example.yaml` as **0640 ff:ff only when absent**.
+2. Runs `cargo build --release --locked --target-dir <checkout>/target`. Creates
+   the selected group and user only when absent: a system account with no home
+   creation and `/usr/sbin/nologin` as its shell. Existing accounts are not modified.
+   Both names default to `mqttxchange`; the service must not run with UID 0.
+3. Creates the config directory as `0750 root:<group>`. Seeds `brokers.yaml` and
+   `rules.yaml` from `examples/*.example.yaml` as **0640 <user>:<group> only when absent**.
    Existing contents and file modes/owners are preserved; review their permissions
    yourself. Symlink/non-regular config and environment files are refused.
    A no-clobber link makes seed publication fail rather than overwrite a racing edit.
 4. Stages the candidate executable and rendered unit. Runs `systemd-analyze verify`
-   on that unit, then the candidate's `--check` and `--probe` as `ff`, with systemd
+   on that unit, then the candidate's `--check` and `--probe` as the selected user/group, with systemd
    loading the same optional `mqttxchange.env` as the service. A failed candidate
    does not replace the installed executable/unit or restart the current service.
 5. Installs the executable atomically as `/usr/local/bin/mqttxchange`, the unit as
@@ -53,7 +56,7 @@ The installer:
    then an explicit `restart` so an upgrade cannot leave the old binary running.
    This restart resets since-boot counters, not persisted all-time totals.
 6. Requires `systemctl is-active --quiet`, then repeats `--check` and `--probe`
-   using the installed binary as `ff`. Only then prints `install: PASS`.
+   using the installed binary as the selected user/group. Only then prints `install: PASS`.
 
 **The examples are not a live deployment.** They use reserved placeholder
 endpoints and may refer to unset environment variables. On a fresh machine the
@@ -66,7 +69,7 @@ syntax, not a shell script. The installer never creates, sources or prints it.
 For example, choose a distinct non-secret `MQTTXCHANGE_INSTANCE=bridge-a` and use
 `${MQTTX_BROKER_PASSWORD}` substitutions in YAML, or `file:` credentials described
 in [CONFIGURATION.md](CONFIGURATION.md). Keep file credentials/TLS material outside
-home and temporary directories, readable by `ff`, and never world-readable.
+home and temporary directories, readable by `mqttxchange`, and never world-readable.
 
 Re-running preserves live YAML and replaces the program/unit/helpers. Failures
 are nonzero and name their phase; **this is not a transactional rollback**. Seeded
@@ -76,6 +79,28 @@ reported cause, and rerun. If an old installation must be restored, reinstall it
 reviewed revision instead. Do not treat a partially completed run as a deployment.
 A failed post-install probe can leave an active, reconnecting service; explicitly
 stop it if that is not wanted. No existing environment file is overwritten.
+
+## Using an existing service account
+
+```sh
+packaging/install.sh --dry-run --user someoneelse --group servicegroup
+packaging/install.sh --user someoneelse --group servicegroup
+```
+
+Names must start with a lowercase letter or underscore, followed by lowercase
+letters, digits, underscores or hyphens (at most 32 characters). The flags are
+independent: `--user someoneelse` alone still defaults the group to `mqttxchange`
+on a first install. Use the chosen identity in the status commands below and
+grant it access to existing YAML and secret files; these are never chowned for you.
+
+Overrides are installed in
+`/etc/systemd/system/mqttxchange.service.d/10-user.conf`, not in the shipped unit.
+An existing managed drop-in is read as data and retained when flags are omitted
+on upgrade. Explicit flags override its respective values; pass both
+`--user mqttxchange --group mqttxchange` to reset both defaults. Unknown or malformed
+managed content is refused. Other drop-ins remain operator-owned: review them for
+conflicting `User=`/`Group=` settings before deployment. Account creation and
+drop-in actions are printed, never performed, by `--dry-run`.
 
 ## What verification proves (and what it does not)
 
@@ -133,16 +158,16 @@ foreground daemon with the same identity to test an already-running service.
 
 The unit explicitly stores snapshots at **`/var/lib/mqttxchange/status.yaml`**,
 a versioned YAML file, not JSON. `StateDirectory=mqttxchange` makes that durable
-and writable by `ff` even with `ProtectSystem=strict`. `RuntimeDirectory` provides
+and writable by `mqttxchange` even with `ProtectSystem=strict`. `RuntimeDirectory` provides
 `/run/mqttxchange/status.sock`, which is temporary and removed on stop. Keeping
 only the runtime directory would lose persistence. The bare CLI still defaults
 to a snapshot beside its socket; always use the explicit service snapshot path
 when reading offline history.
 
 ```sh
-sudo -u ff /usr/local/bin/mqttxchange status --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
-sudo -u ff /usr/local/bin/mqttxchange status --by broker --totals-only --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
-sudo -u ff /usr/local/bin/mqttxchange status --by session --json --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
+sudo -u mqttxchange /usr/local/bin/mqttxchange status --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
+sudo -u mqttxchange /usr/local/bin/mqttxchange status --by broker --totals-only --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
+sudo -u mqttxchange /usr/local/bin/mqttxchange status --by session --json --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
 ```
 
 After a day, compare `since boot / all time`, `forwarded`, `throttled_delayed`,

@@ -5,8 +5,8 @@ After=network-online.target
 
 [Service]
 Type=notify
-User=ff
-Group=ff
+User=mqttxchange
+Group=mqttxchange
 EnvironmentFile=-/etc/mqttxchange/mqttxchange.env
 ExecStart=/usr/local/bin/mqttxchange --brokers /etc/mqttxchange/brokers.yaml --rules /etc/mqttxchange/rules.yaml --status-socket /run/mqttxchange/status.sock --status-file /var/lib/mqttxchange/status.yaml
 ExecReload=/bin/kill -HUP $MAINPID
