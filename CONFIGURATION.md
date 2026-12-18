@@ -562,16 +562,58 @@ once and terminates. Library routing events and counters are documented below.
 
 ## Contributor verification
 
-Run `scripts/ci-local.sh all`: formatting, strict Clippy, locked tests, the executable
-secret-documentation proof, then the explicit `e2e: no tests yet` placeholder.
-Individual `lint`, `test`, `secrets`, and `e2e`
-modes are also available. Every mode ends with a PASS/FAIL line. `Cargo.lock`
-pins dependencies and the minimum supported Rust version is 1.88.
+Run `scripts/ci-local.sh all` for formatting, strict Clippy, locked Rust tests,
+the executable secret-documentation proof, tracked-file hygiene, recursive
+example checks and their regression tests, plus hermetic harness checks and the
+MQTT session test binary. **It does not run the container scenario suite.**
+Opt-in live-broker Rust tests skip unless `MQTTX_REQUIRE_LIVE=1` is set; installing
+a container engine alone does not enable them. The separate container entry point
+and prerequisites are in the [E2E harness reference](tests/e2e/README.md).
 
-`scripts/check-examples.sh` demonstrates the same CLI with the committed examples
-and a generated invalid port, asserting exit codes 0 and 1 respectively.
-`bash scripts/check-plan.sh` prints the example plan with a fixed instance and
-asserts immediate/growing loop rejection and the loud `--allow-loops` bypass.
+Individual `lint`, `test`, `secrets`, `hygiene`, `examples` and `e2e` modes select
+those steps; `e2e` here means the hermetic harness checks/session tests, not
+`tests/e2e/run.sh`. Output is verdict lines, with full step output under
+`target/ci-local/<step>.log`; failures print the last 40 lines and log path.
+`Cargo.lock` pins dependencies; the minimum supported Rust version is 1.88.
+
+`scripts/check-examples.sh` recursively checks every YAML pair in `examples/`,
+runs adjacent simulator inputs, and asserts the invalid-port exit-code contract.
+The [example naming and input conventions](examples/README.md) make orphan or
+unrecognized YAML a failure instead of silently skipping it.
+
+### Throttle and queue under load
+
+One egress gate below has `throttle: 1/s`, `queue: 2` and an accepting transport.
+Ingress is unlimited. Arrivals are separated in virtual time, and the router
+drives after each arrival. The bucket begins full; its next whole token after
+M1 is at 1 s. Queue order is oldest to newest. This follows
+[`Limiter`](src/rate/limiter.rs), [`BoundedQueue`](src/rate/queue.rs) and
+[`publish_output`](src/route/router.rs), not a periodic batch limiter.
+
+```mermaid
+sequenceDiagram
+    participant A as Arrivals
+    participant Q as Egress queue (capacity 2)
+    participant B as Token bucket (1/s)
+    participant D as Destination admission
+    A->>Q: 0 ms: M1
+    B->>Q: Consume initial token (1 to 0)
+    Q->>D: M1 accepted; queue empty
+    A->>Q: 100 ms: M2; queue [M2]
+    Note over Q,B: Less than one whole token; head stays evictable
+    A->>Q: 200 ms: M3; queue [M2, M3]
+    A->>Q: 300 ms: M4; evict M2; queue [M3, M4]
+    B->>Q: 1000 ms: one token available
+    Q->>D: M3 accepted; consume token; queue [M4]
+    B->>Q: 2000 ms: one token available
+    Q->>D: M4 accepted; consume token; queue empty
+```
+
+[SVG fallback](docs/assets/diagrams/throttle-queue.svg).
+M2 is dropped, while M3 and M4 survive in FIFO order. The queue is per session
+direction, not per topic. A pending transport leaves the head queued even when a
+token is available. The [architecture](ARCHITECTURE.md#the-big-picture) shows
+both gates; the same policy is applied independently at ingress and egress.
 
 ## Pacing and queue events and counters
 

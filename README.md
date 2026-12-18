@@ -150,6 +150,7 @@ reconnect handling, the rate limiting and the "which rule matched?" question com
 - [MQTT-SESSIONS](MQTT-SESSIONS.md) — connections, TLS, reconnects and MQTT session limits.
 - [OBSERVABILITY](OBSERVABILITY.md) — logging and optional HTTP health, readiness and metrics.
 - [STATUS](STATUS.md) — live counters, the local status socket and persisted snapshots.
+- [E2E HARNESS](tests/e2e/README.md) — container-suite quick start, scenarios and diagnostics.
 - [CONTRIBUTING](CONTRIBUTING.md) — building, testing and contributing changes.
 - [SECURITY](SECURITY.md) — reporting vulnerabilities privately and handling sensitive data.
 

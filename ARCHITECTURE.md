@@ -1,227 +1,197 @@
 # Architecture
 
-The binary is a thin CLI/exit-code boundary. `cli` discovers configuration and runs
-an offline check. `config` owns snapshots and positioned diagnostics; `brokers`,
-`rules` and `tls` declare strict Serde schemas; `duration` and `throttle` implement
-pure grammars; `secret` provides zeroizing, non-serializable credential ownership;
-`resolve` resolves scalar indirection before deserialization and preserves source
-coordinates; `validate` enforces schema types and semantic constraints. There is
-no network runtime yet. The library routes messages through in-memory transports. `route::filter::TopicFilter`
-validates syntax, and `route::matcher::matches` is the router's matching seam: a
-future indexed matcher need not change MQTT semantics. Filter intersection and
-literal-prefix preimages share one exact language representation, including the
-root-dollar exclusion and empty topic levels.
+The binary is a thin CLI/exit-code boundary. `cli` discovers configuration and
+selects offline tools or the network service. `config` owns immutable snapshots
+and positioned diagnostics. `mqtt::runtime` owns real MQTT sessions and drives
+an I/O-free router; `lifecycle` handles signals, reload and persistence. See
+[MQTT sessions](MQTT-SESSIONS.md), [lifecycle](LIFECYCLE.md),
+[status](STATUS.md) and [observability](OBSERVABILITY.md) for those contracts.
 
-`config::plan::Plan` resolves sessions and router-ready rule bindings from an
-immutable snapshot and an explicit instance string. Session broker indices refer
-back to that same snapshot for TLS/credentials; the plan itself has no secrets.
-Rebuild a plan with each snapshot, never reuse its indices with another snapshot.
-Use session keys/client ids, not vector indices, for reload reconciliation.
+## The big picture
 
-`config::loopcheck` performs an iterative, budgeted endpoint DFS. Along each
-elementary cycle it intersects every filter's preimage under preceding prefixes,
-so pairwise overlap cannot falsely imply a global witness. For growing cycles,
-all filters must end in `#`; repeated prefixes are checked until their leading
-levels stabilize beyond every filter's fixed depth. This distinguishes infinite
-growth from a topic that merely returns once. All symbolic work is charged to
-the budget. Composite walks alternating different cycles may be missed, as
-permitted by the best-effort contract; budget exhaustion warns rather than rejects.
+```mermaid
+flowchart TB
+    B1[Source broker] --> S1[MQTT ingress session]
+    S1 --> M[Match input rules and count arrivals]
+    M --> IQ[Ingress queue: keep newest]
+    IQ --> IT[Ingress throttle: token bucket]
+    IT --> R[Router: fan out matching rules]
+    R --> X[Transform: prefix payload and topic_prefix topic]
+    X --> OQ[Egress queue: keep newest]
+    OQ --> OT[Egress throttle: token bucket]
+    OT --> S2[MQTT egress session: bounded publish admission]
+    S2 --> B2[Destination broker]
+```
 
-## YAML choice
+[SVG fallback](docs/assets/diagrams/big-picture.svg).
+The ingress and egress roles can belong to the **same connection**. Every session
+has two independent gates with its broker's `queue` and `throttle` policy.
+Matching happens on receive, **before** ingress shedding; even nonmatching
+arrivals cross the ingress gate. Transforms happen after ingress pacing and
+before the destination queue. `prefix` prepends bytes; `topic_prefix` prepends
+levels. Empty retained payloads suppress only the payload prefix.
 
-Use `yaml_serde` 0.10.7, maintained by The YAML Organization. Registry release
-metadata supplied during review records its release on 2026-08-18, versus
-`serde_norway` 0.9.42 on 2024-12-21 and `serde_yaml_ng` 0.10.0 on 2024-05-26.
-The deprecated `serde_yaml` is excluded. The executable backend-contract test
-feeds an unknown broker field and asserts rejection and its exact line/column;
-it separately asserts positioned errors for malformed YAML. These tests, rather
-than an API compatibility assumption, gate the choice.
+This is the order in [`route::router`](src/route/router.rs) (`receive`,
+`route_input`, `publish_output`) and [`Transform`](src/route/transform.rs).
+The egress head stays evictable until the transport accepts it; a ready token
+alone does not remove it. Admission is not a broker ACK. Congestion trades
+[delivery for freshness](CONFIGURATION.md#routing-retained-clears-and-runtime-accounting).
 
-`yaml_serde::Value` is the authoritative parsed representation and deserializes
-into strict types after one scalar resolution walk. A `yaml-rust2` marked event
-stream supplies original source coordinates, because `Value` alone loses them.
-Positions cover block and flow syntax; an alias points to its use site (nested
-alias fields fall back to that coordinate). A shape check prevents Serde string
-coercion and gives safe, field-specific errors without quoting credential values.
-Resolved numeric/boolean fields are interpreted by field type, while string
-fields stay strings; indirection cannot inject collections or recurse. Diagnostics
-never quote YAML parser errors, which could contain secrets. Credential collections
-are rejected before traversal so their keys cannot leak through diagnostic paths;
-the generated-secret regression was demonstrated failing before this guard.
+## The telephone pole
 
-Credentials use `Zeroizing<String>` ownership. Source YAML is also zeroized after
-parsing; no promise is made that a general-purpose YAML parser erases all its
-transient allocations. File permissions are checked on the opened file descriptor,
-including effective-UID ownership for credentials. Unix supports these checks;
-other platforms fail closed for file indirection. TLS checks here are readability
-checks only, not certificate validation or broker reachability.
+One mqttxchange process can bridge five brokers with four rules. This is the
+[T1 scenario](tests/e2e/scenarios/T1_telephone.py), whose
+[`chain` helper](tests/e2e/lib.py) creates the rules. All four filters are
+`test/data`; no rule sets `topic_prefix`, so the topic stays `test/data`.
+Each arrow includes a publish to the next broker and a fresh subscription
+arrival there, not a recursive call inside the router.
 
-Configuration checks are one-shot, so lifecycle/warning events cannot repeat
-within a check. The router's `Stats` registry owns the applicable rule/session counters; status
-rendering and persistence will consume that registry in a later phase.
+```mermaid
+flowchart LR
+    B1["B1: hello"] -->|"prefix: 1>"| B2["B2: 1>hello"]
+    B2 -->|"prefix: 2>"| B3["B3: 2>1>hello"]
+    B3 -->|"prefix: 3>"| B4["B4: 3>2>1>hello"]
+    B4 -->|"prefix: 4>"| B5["B5: 4>3>2>1>hello"]
+```
 
-## Pacing primitives
+[SVG fallback](docs/assets/diagrams/telephone-pole.svg).
+Prefixes **prepend**, so their order reverses as the payload grows. T1 asserts
+exact bytes at B3 and B5. The offline simulator covers only one hop and does not
+feed outputs back into inputs; see [simulate](CONFIGURATION.md#simulate).
+The five-broker configuration is generated by the harness, not shipped as an
+`examples/telephone-pole/` tree.
 
-`rate` holds the two per-direction pacing gates, without I/O; the router wires
-them. Each session owns one `Limiter` and one `BoundedQueue` per direction,
-labelled with a `GateLabel` (broker entry name and `in`/`out`).
+## Sessions: `unique` false versus true
 
-`rate::limiter::Limiter` is a token bucket over `tokio::time::Instant`, so a wall
-clock step cannot grant or withhold tokens. Capacity is `N`, refilled smoothly at
-`N / window` in exact integer nanoseconds: `10/6s` grants 10 at once, then one per
-600 ms, and idling refills to `N` and no further. `try_acquire(now)` never waits;
-`acquire().await` sleeps until a token exists, is cancel safe, and counts one
-`throttled_delayed` per call that waited. `Unlimited` grants everything.
+Consider the same two rules: `edge -> hub` on `a/#` and `edge -> hub` on `b/#`.
+Only `edge.unique` changes below; the hub remains shared. Arrows between a broker
+and session represent MQTT connections, not extra routing rules.
 
-`rate::queue::BoundedQueue` is a keep-newest FIFO ring. `push` never waits: on a
-full queue it evicts and returns the oldest entry (so the caller can attribute the
-drop to its rule) and counts `dropped_queue_full`. This is the invariant behind
-"egress backpressure never propagates to ingress". An `unlimited` queue is bounded
-by `UNBOUNDED_QUEUE_CEILING` (1,000,000 entries) and warns once per rising depth
-threshold (10k, 100k, 250k, 500k; re-armed below half the threshold).
+```mermaid
+flowchart TB
+    subgraph Shared["edge unique: false"]
+        E1[edge broker] --- S[One edge session]
+        S --> R1["Rule 1: a/#"]
+        S --> R2["Rule 2: b/#"]
+        R1 --> H1[Shared hub session]
+        R2 --> H1
+        H1 --- B1[hub broker]
+    end
+    subgraph Dedicated["edge unique: true"]
+        E2[edge broker] --- S1[Edge session for rule 1 in]
+        E2 --- S2[Edge session for rule 2 in]
+        S1 --> R3["Rule 1: a/#"]
+        S2 --> R4["Rule 2: b/#"]
+        R3 --> H2[Shared hub session]
+        R4 --> H2
+        H2 --- B2[hub broker]
+    end
+```
 
-The drain order matters for keep-newest: await the token first, then pop the head.
-Popping first and then waiting would hold one message outside the queue where
-eviction cannot reach it, making the effective capacity `queue + 1`.
+[SVG fallback](docs/assets/diagrams/unique.svg).
+[`Plan::build`](src/config/plan.rs) allocates shared connections per **broker
+entry**, not endpoint, and dedicated connections per **rule reference and
+direction**, not just per rule. Thus this example has two total connections in
+the shared case and three in the dedicated case. Making hub unique as well
+would yield four. Independent connections have independent gates and loop
+histories. See [resolved sessions](CONFIGURATION.md#resolved-sessions) for
+unused entries, subscription reduction and stable client IDs.
 
-## Router and transport boundary
+## Configuration and loop analysis
 
-`Router::new` builds a plan from the same snapshot as its transforms. `receive`
-never waits: it matches only that session's input rules and appends to its ingress
-queue, counting matches before shedding so loss is attributable to every affected
-rule. `drive` drains each ingress gate through its token bucket, transforms each
-matching delivery, and appends to each destination's independent egress queue.
-Each egress drains through its own bucket. **Egress backpressure never propagates
-to ingress.** A full destination queue drops oldest; an unavailable transport
-leaves the head in that queue, where it remains eligible for eviction.
+`brokers`, `rules` and `tls` declare strict Serde schemas; `duration` and
+`throttle` implement pure grammars. `resolve` resolves scalar indirection before
+deserialization; `validate` enforces types and semantic constraints.
 
-The core has no tasks or sockets. The owner calls `poll_ingress` for each source
-and `drive` on transport readiness and its returned `next_poll` timer. Each gate
-gets a 64-message quantum; a zero timer means yield and poll again. A drive call
-services ingress gates before egress gates, so a burst submitted before driving
-may shed even with a ready destination. This explicit ordering is also the
-simulator contract. Drop records are returned to the caller, never accumulated
-in router state. Message observation IDs are caller labels, not packet IDs.
+`yaml_serde` 0.10.7 is the authoritative YAML backend, pinned in
+[Cargo.toml](Cargo.toml). A `yaml-rust2` marked event stream supplies original
+coordinates because `Value` alone loses them. Backend-contract tests in
+[config_strictness.rs](tests/config_strictness.rs) assert positioned malformed-YAML
+and unknown-field errors. This executable contract, not a claim about which
+alternative was most recently published, is the compatibility bar.
 
-`Ingress::poll_receive` and `Egress::poll_publish` are the narrow message seams.
-Pending publish admission **must not send or retain a message**; it registers a
-waker and allows a different head on the next call. Ready success is ordered
-acceptance, not a broker acknowledgement. Accepted QoS packets and packet IDs
-belong to the transport and its bounded in-flight window. The token is consumed
-only on successful acceptance; there is no hidden pending publish outside the
-queue. A rejected publish is counted and discarded; a disconnect retains the
-queued head, disables draining and calls `Egress::reset` to cancel old work and
-release all packet IDs/in-flight slots. Receive-side disconnects must call
-`Router::disconnected` too. Only call `connected` after reconnect and subscription
-restoration; the router does not implement network backoff or resubscription.
+Positions cover block/flow syntax; aliases point to the use site. A shape check
+prevents string coercion and gives safe field-specific errors. Resolved numeric
+and boolean fields are interpreted by type; string fields stay strings.
+Indirection cannot inject collections or recurse. Parser errors are not quoted
+because they could contain credentials. Credential collections are rejected
+before traversal so their keys cannot leak through diagnostic paths.
 
-`mqtt::fake` provides a finite ingress stream and an ordered egress recorder,
-permanent blocking, N injected disconnects and a held-ACK QoS window. The 50-cycle
-test populates live in-flight state before each failure and proves reset empties
-it, queued work survives, counter vectors stay fixed, and publishing still works.
-This proves the seam's lifecycle, not any future MQTT client's implementation.
+Credentials and source YAML use zeroizing ownership; general-purpose parsers
+may retain transient allocations. Unix file checks use the opened descriptor,
+including effective-UID ownership for credentials; other platforms fail closed.
+Offline TLS checks establish readability, not certificate validity or reachability.
+See [sources and secrets](CONFIGURATION.md#sources-and-secrets).
 
-`route::transform::Transform` is reusable by offline tools. Its optional API cap
-is clamped to the MQTT 65,535-byte maximum. Retained empty payloads suppress a
-nonempty payload prefix; topic prefixes, QoS and retain are otherwise preserved.
+`config::plan::Plan` resolves session and rule bindings from a snapshot and an
+explicit instance string; the plan has no credentials. Broker indices refer to
+that snapshot only. Rebuild a plan with each snapshot and reconcile by stable
+identity, never vector position.
 
-`router::Stats` is the single counter owner. Times are optional Unix milliseconds;
-counts saturate. Queue depth is a live gauge and can decrease. Counters are not yet
-persisted or reconciled across reload. `suspected_loop` is reserved at zero until
-the runtime loop detector is implemented. Payloads are deliberately omitted from
-Debug and all router logs; trace payload rendering is left to observability work.
+`route::filter::TopicFilter` validates filters; `route::matcher::matches` is the
+matching seam. Filter intersections and literal-prefix preimages share an exact
+language representation, including root-dollar exclusion and empty levels.
+`config::loopcheck` performs a budgeted iterative endpoint DFS, intersecting
+preimages along elementary cycles. Growing cycles require trailing `#` filters;
+repeated prefixes are checked until leading levels stabilize. Composite walks
+alternating cycles can be missed; budget exhaustion warns rather than rejects.
+See [loop validation](CONFIGURATION.md#schema) and the distinct observational
+[runtime detector](CONFIGURATION.md#runtime-suspected-loops).
+
+## Pacing and transport boundary
+
+[`Limiter`](src/rate/limiter.rs) uses monotonic tokio time and exact integer
+nanoseconds: `10/6s` starts with ten tokens and refills one per 600 ms, capped at
+ten. [`BoundedQueue`](src/rate/queue.rs) is a keep-newest FIFO; pushing never
+waits and returns the evicted oldest entry for accounting. An unlimited queue
+still has a 1,000,000-entry safety ceiling and rising-depth warnings.
+See the [load timeline](CONFIGURATION.md#throttle-and-queue-under-load).
+
+The router has no tasks or sockets. Its owner polls ingress and drives it on
+transport readiness and the returned `next_poll` timer. Each gate gets a
+64-message quantum; a zero timer means yield and poll again. A drive call
+services ingress before egress, so a burst received before driving may shed
+with a ready destination. Returned drop records do not accumulate in the router.
+Observation IDs are caller labels, not MQTT packet IDs.
+
+`Ingress::poll_receive` and `Egress::poll_publish` are the message seams. Pending
+publish admission must not send or retain the candidate; it registers a waker
+and allows a different queue head next time. Ready success is ordered acceptance.
+Accepted packets belong to the transport's bounded in-flight window. Rejection
+counts and discards the head; disconnect retains it and resets transport state.
+The [real sessions](MQTT-SESSIONS.md) own reconnect and subscription restoration.
+
+`mqtt::fake` provides finite ingress, ordered recording, permanent blocking,
+injected disconnects and held ACKs. These test the seam; socket fixtures and
+opt-in live tests separately test the MQTT implementation.
+
+`router::Stats` owns live counters; [status](STATUS.md) adds historical baselines,
+identity reconciliation and persistence. `suspected_loop` is active, not reserved.
+Message logging is delegated to `logging::message`: debug has metadata, trace
+can include bounded payload content as specified in [OBSERVABILITY.md](OBSERVABILITY.md).
 
 ## Offline dry runs
 
-`offline::explain` and `offline::simulate` reuse the router; they do not reimplement it.
-`explain` builds a `Router` and walks its plan in declaration order, applying
-`route::matcher::matches` and `Router::transform`, which returns the same transforms
-that `drive` applies. `simulate` drives a real `Router` over `FakeEgress` recorders on
-a current-thread tokio runtime with a paused clock (`start_paused`,
-`tokio::time::advance`). The gates read `tokio::time::Instant`, so they see virtual time
-without any change to their code. This is why the library enables tokio's `test-util`
-feature. The clock is paused only inside the simulator's own runtime, never in a
-service runtime. Two read-only seams were added for it, and both hold no router state:
+`offline::explain` and `offline::simulate` reuse the router, plan and transforms.
+`explain` walks rules in declaration order. `simulate` drives a real router over
+fake egress on a current-thread tokio runtime with a paused clock, advancing to
+the next input or gate deadline. Inputs at the same time arrive before driving.
+The service runtime's clock is never paused. `Progress::delivered` and
+`Router::queued` expose observations without owning a second routing state.
+[Offline tests](tests/offline.rs) cover both ingress and egress drop selection.
 
-* `Progress::delivered`: id, rule and session for each accepted publish in a drive call
-* `Router::queued`: the entries still waiting at each gate
+## TLS backend
 
-The simulator advances to the earlier of the next input time and the router's
-`next_poll`, then receives before it drives. That is the order the drop-selection
-tests use, and `tests/offline.rs` replays that table through the simulator at both
-the ingress and the egress gate.
+The backend is rustls, with `aws-lc-rs` explicitly selected to avoid ambiguity
+when multiple providers are linked. There is no runtime OpenSSL dependency.
+This does **not** mean a C-free build: crypto dependencies compile C/assembly.
+The [Containerfile](Containerfile) installs `musl-tools` for its static musl build;
+[DEPLOY.md](DEPLOY.md#container-operation) owns container build/run instructions.
 
-## TLS backend: rustls (decided by building, C7)
-
-The `tls:` schema and behaviour are unchanged; only the backend moved from
-`native-tls` (system OpenSSL) to rustls. The deciding test was the static musl
-build the container image needs, run on unchanged `main` (8906c3a, `native-tls`):
-
-```
-podman run --rm -v "$PWD":/w -w /w rust:1 sh -c \
-  'rustup target add x86_64-unknown-linux-musl && cargo build --release --locked --target x86_64-unknown-linux-musl'
-```
-
-It fails in `openssl-sys`, which needs an OpenSSL built for musl that no Debian
-package provides:
-
-```
-error: failed to run custom build command for `openssl-sys v0.9.118`
-  Could not find directory of OpenSSL installation, and this `-sys` crate cannot
-  proceed without this knowledge.
-  $HOST = x86_64-unknown-linux-gnu
-  $TARGET = x86_64-unknown-linux-musl
-```
-
-Making that work means vendoring and cross-building OpenSSL (perl, a musl C
-toolchain, OpenSSL's release and CVE cadence inside our binary), or linking the
-host's OpenSSL dynamically, which is what the old Ubuntu 18.04 deployment host
-would then dictate. rustls removes OpenSSL from the binary and from the host.
-
-rustls is not C-free: its crypto providers (`aws-lc-rs`, which rumqttc's
-`tokio-rustls` enables by default, and `ring`, which `rustls-webpki` 0.102 pulls
-in) compile C/assembly. With the same literal command, the rustls tree also stops,
-because `rust:1` has no musl C compiler:
-
-```
-error: failed to run custom build command for `ring v0.17.14`
-  error occurred in cc-rs: failed to find tool "x86_64-linux-musl-gcc": No such file or directory (os error 2)
-```
-
-Adding Debian's `musl-tools` package to the build stage is the whole fix:
-
-```
-podman run --rm -v "$PWD":/w -w /w rust:1 sh -c 'apt-get update -qq && apt-get install -y -qq musl-tools \
-  && rustup target add x86_64-unknown-linux-musl && cargo build --release --locked --target x86_64-unknown-linux-musl'
-    Finished `release` profile [optimized] target(s) in 42.96s
-$ ldd target/x86_64-unknown-linux-musl/release/mqttxchange
-        statically linked
-```
-
-and that 8.5 MB binary runs unchanged in an Alpine image (`mqttxchange --version`
-inside `eclipse-mosquitto:2`). The `Containerfile` build stage must therefore
-install `musl-tools`; nothing else is needed at run time.
-
-Mapping, so behaviour stays identical: `tls: true` trusts the system store
-(`rustls-native-certs`: the platform bundle, honouring `SSL_CERT_FILE` and
-`SSL_CERT_DIR`); `ca_file` adds its PEM certificates to that store, as
-OpenSSL's `add_root_certificate` did; `client_cert`/`client_key` remain a PEM
-chain and a PKCS#8 PEM key; `insecure_skip_verify` accepts any certificate and
-name (handshake signatures are still checked). The rustls provider is set
-explicitly (`aws-lc-rs`) so that two compiled-in providers never make the
-process-default choice ambiguous.
-
-`mqtt::failure::classify` is the single classification of connection errors
-for sessions and `--probe`: auth-failure, refused, tls-failure (with a stable
-`reason`, e.g. `certificate-unknown-issuer`, `client-certificate-required`),
-timeout, unreachable. It inspects the rustls error inside rumqttc's I/O errors,
-because a TLS 1.3 server rejects a client certificate only after the client's
-side of the handshake is done, so that alert arrives on the CONNACK read.
-Because that alert is often lost to the TCP reset that follows it, a TLS
-connection that is established and then dropped before CONNACK is reported as
-`tls-failure reason=closed-after-handshake`; a refused TCP connect stays
-`unreachable`. Known limit: in the live test against Mosquitto the drop arrives
-as an error that rumqttc does not distinguish from a TCP failure, so a missing
-client certificate can still be reported as `unreachable` (fast, never as a
-timeout); the client never received the alert that would prove it was TLS.
-Raw library errors are still never formatted.
+System roots come from `rustls-native-certs`; `ca_file` adds roots, and client
+identity uses a PEM chain and PKCS#8 PEM key. Disabling verification accepts any
+certificate/name but still checks handshake signatures. See
+[TLS session behavior](MQTT-SESSIONS.md) for failures and warnings.
+`mqtt::failure::classify` sanitizes errors shared by sessions and probes. A peer
+that closes before supplying a usable TLS alert can be reported as unreachable;
+the classifier cannot reconstruct evidence the client never received.

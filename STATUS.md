@@ -21,7 +21,7 @@ means no event/connection. Text labels are escaped, not terminal control codes.
 ## One owner
 
 The router's `Stats` owns the live counters. Socket reads, periodic summaries,
-SIGUSR1, snapshots and future observability consumers capture `status_report()`
+SIGUSR1, snapshots and [HTTP endpoints](OBSERVABILITY.md#http-service-mode-only) capture `status_report()`
 on the same task that performs routing. Historical snapshots are baselines, not
 another event counter. SIGHUP reconciles identities, never declaration indices.
 A retired session that reappears resumes its earlier counts without duplicate
@@ -29,16 +29,17 @@ retired accounting. Payload prefixes and credentials are absent from views.
 
 Rule counts: `matched`, `forwarded`, `throttled_delayed`,
 `dropped_queue_full`, `publish_errors`, plus `dropped_drain_timeout`,
-`dropped_topic_too_long`, `retained_prefix_suppressed`. Last forward/drop times
+`dropped_topic_too_long`, `dropped_packet_too_large`, `retained_prefix_suppressed`. Last forward/drop times
 are `last_forwarded_at` and `last_drop_at`. Forwarded means transport admission,
 not a broker ACK; errors count failed admission attempts. Delays count once per
 queued head per direction. Fan-out can increment multiple rule rows for one
 received message.
 
 Session counts: `received`, `published`, `connects`, `disconnects`,
-`suspected_loop`, plus gate-level drop/delay/drain counts. `suspected_loop` is the
-existing reserved detector counter (zero until a runtime detector is added).
-`current_queue_depth` (and ingress/egress depths) and `connected_since` are
+`suspected_loop`, `protocol_errors`, plus gate-level drop/delay/drain counts.
+[`suspected_loop`](CONFIGURATION.md#runtime-suspected-loops) counts a recently
+published topic arriving on the same session; it is observational, not a drop.
+`ready`, `current_queue_depth` (and ingress/egress depths) and `connected_since` are
 **gauges**, not monotonic event counters. They must decrease/clear on drain and
 disconnect, and are not added across restarts. All counts are `u64` and additions
 saturate at `u64::MAX`; TOTAL uses the same saturating arithmetic. Timestamps
@@ -73,7 +74,8 @@ If the socket is unreachable, the client reads the snapshot and prints
 
 ## Read-only Unix protocol
 
-There is no TCP listener. Absolute filesystem paths only; no abstract sockets.
+This protocol has no TCP listener (optional HTTP is separate). Absolute filesystem
+paths only; no abstract sockets.
 The service creates a missing immediate parent with mode 0750; existing parent
 symlinks/non-directories/world-writable directories are refused. A socket is
 0660, owned by the service; use the optional numeric group to grant monitoring
@@ -97,4 +99,4 @@ response share a two-second deadline; at most 16 handlers and 16 queued read
 requests exist. Response/snapshot input is capped at 16 MiB. Peers beyond the
 cap or not matching a UID/GID restriction are closed. No verb resets counters,
 reloads configuration, reads arbitrary paths, or writes a file. HTTP endpoints
-are separate future work, not part of this protocol.
+are [implemented separately](OBSERVABILITY.md#http-service-mode-only), not part of this protocol.

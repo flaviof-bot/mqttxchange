@@ -58,6 +58,10 @@ hygiene() {
     step hygiene-selftest '^OK|^hygiene: (PASS|FAIL) \(tracked' -- python3 .github/scripts/test_hygiene.py
     step hygiene '^hygiene:' -- python3 .github/scripts/hygiene.py
 }
+examples() {
+    step examples '^check-examples:' -- scripts/check-examples.sh
+    step examples-regression '^examples regression:' -- python3 scripts/test-check-examples.py
+}
 e2e() {
     step broker-diagnostics '^broker diagnostics' -- python3 tests/e2e/check-broker-diagnostics.py
     step fixtures '^fixture' -- python3 tests/e2e/check-fixtures.py
@@ -72,6 +76,7 @@ case "$mode" in
     secrets) secrets ;;
     e2e) e2e ;;
     hygiene) hygiene ;;
-    all) lint; test_suite; secrets; hygiene; e2e ;;
-    *) printf 'usage: scripts/ci-local.sh [lint|test|secrets|hygiene|e2e|all]\n' >&2; exit 2 ;;
+    examples) examples ;;
+    all) lint; test_suite; secrets; hygiene; examples; e2e ;;
+    *) printf 'usage: scripts/ci-local.sh [lint|test|secrets|hygiene|examples|e2e|all]\n' >&2; exit 2 ;;
 esac

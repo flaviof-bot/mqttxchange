@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# Demonstrate the CLI exit-code contract without brokers or credentials.
+# Validate all example pairs offline; optional arguments support isolated regression fixtures.
 set -euo pipefail
-cargo run --locked -q -- --brokers examples/brokers.example.yaml --rules examples/rules.example.yaml --check
-printf 'rc=0\n'
-bad=$(mktemp)
-trap 'rm -f "$bad"' EXIT
-printf '%s\n' 'brokers:' '  - name: edge' '    host: broker-a.invalid' '    port: 0' > "$bad"
-set +e
-cargo run --locked -q -- --brokers "$bad" --rules examples/rules.example.yaml --check
-rc=$?
-set -e
-printf 'bad-config rc=%s\n' "$rc"
-test "$rc" -eq 1
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+cargo build --locked -q
+python3 scripts/check-examples.py --binary "$root/target/debug/mqttxchange" --root "${1:-$root/examples}"

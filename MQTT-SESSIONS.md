@@ -41,12 +41,14 @@ Logs identify broker, stable session ID, endpoint, TLS and `auth=user:<redacted>
 (or `none`). Raw library errors, MQTT options and credentials are never formatted.
 Failures log immediately when classification changes, otherwise at most once per
 minute, with the suppressed count. Recovery also reports suppressed failures.
-Router counters report connected transitions only after subscription readiness;
-received/published counters retain their admission-based meanings.
+Router connection counters and `connected_since` track CONNACK independently of
+subscription readiness. The separate `ready` gauge gates publishing and HTTP
+readiness; see [OBSERVABILITY.md](OBSERVABILITY.md#http-service-mode-only).
+Received/published counters retain their admission-based meanings.
 `bookkeeping()` exposes actual sampled rumqttc inflight/pending gauges and the
 transport admission count plus discarded-generation count for lifecycle tests.
 
-TLS uses rustls (see ARCHITECTURE.md for why): system trust by default, with
+TLS uses rustls (see [ARCHITECTURE.md](ARCHITECTURE.md#tls-backend)): system trust by default, with
 optional PEM CA and PKCS#8 PEM client identity. Local malformed material is a
 startup configuration error naming the `tls.` field; remote TLS and
 authentication failures retry. The failure log carries `state=` (`auth-failure`,
@@ -66,20 +68,13 @@ engine is then a failure, never a silent skip.
 
 ## Verification
 
-`scripts/ci-local.sh all` includes paused-clock backoff tests, actual rumqttc over
-loopback sockets with a broker fixture withholding acknowledgements, and a live
-smoke test. Live tests skip by default even if an engine is installed (as on CI);
-use `cargo test --locked --all-features -- --nocapture` to see the skip reasons.
-The ordinary hermetic suite still runs. After building, run
-`python3 scripts/test-live-gate.py` (optionally passing a target directory) to
-prove compiled tests skip without probing an available fake engine unless opted
-in, and fail rather than skip when an opted-in engine cannot start containers.
-On the container host, after building,
-run `bash scripts/live-smoke.sh` to require the live result. It launches two
-`docker.io/library/eclipse-mosquitto:2` containers and forwards six messages through
-the real router, covering QoS 0/1/2 with RETAIN true and false. Test containers are
-stopped on exit. The reconnect fixture verifies subscription wire ordering and
-fills all 16 QoS1/2 slots before each reset; a final publication must be ACKed.
+The [local verification reference](CONFIGURATION.md#contributor-verification)
+lists what `scripts/ci-local.sh all` actually runs. It includes paused-clock
+backoff tests and real rumqttc over loopback fixtures withholding acknowledgements;
+the opt-in live-broker cases skip unless explicitly enabled. The reconnect fixture
+fills all 16 QoS 1/2 slots before reset and requires a final publication to be ACKed.
+This is not the container scenario suite: see the
+[E2E harness](tests/e2e/README.md) for that separate entry point.
 
-Signal handling, bounded shutdown drain, reload reconciliation and durable status
-remain lifecycle work; cancelling the runtime currently closes all sessions.
+[LIFECYCLE.md](LIFECYCLE.md) documents implemented signal handling, bounded drain
+and reload reconciliation; [STATUS.md](STATUS.md) covers durable counter history.

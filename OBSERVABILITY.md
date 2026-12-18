@@ -32,7 +32,7 @@ Transient connection failure first logs info; continuing failures log warn at mo
 once per minute per unchanged classification, with `suppressed`. Authentication,
 TLS and policy failures use error with the same suppression. Recovery reports the
 suppressed count. Queue and router rejection limits remain as documented in
-CONFIGURATION.md. Repeated snapshot failures log once; recovery reports suppressed
+[CONFIGURATION.md](CONFIGURATION.md#pacing-and-queue-events-and-counters). Repeated snapshot failures log once; recovery reports suppressed
 repeats. No per-message hot-path event is above debug except rate-limited failures.
 
 ## HTTP (service mode only)
