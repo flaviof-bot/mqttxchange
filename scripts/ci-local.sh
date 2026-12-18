@@ -61,6 +61,8 @@ hygiene() {
 examples() {
     step examples '^check-examples:' -- scripts/check-examples.sh
     step examples-regression '^examples regression:' -- python3 scripts/test-check-examples.py
+    step reference-behavior '^reference behavior:' -- python3 scripts/test-reference-behavior.py
+    step reference-links '^reference:' -- python3 scripts/check-reference.py
 }
 e2e() {
     step broker-diagnostics '^broker diagnostics' -- python3 tests/e2e/check-broker-diagnostics.py

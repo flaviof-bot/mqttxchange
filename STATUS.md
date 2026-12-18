@@ -40,8 +40,9 @@ Session counts: `received`, `published`, `connects`, `disconnects`,
 [`suspected_loop`](CONFIGURATION.md#runtime-suspected-loops) counts a recently
 published topic arriving on the same session; it is observational, not a drop.
 `ready`, `current_queue_depth` (and ingress/egress depths) and `connected_since` are
-**gauges**, not monotonic event counters. They must decrease/clear on drain and
-disconnect, and are not added across restarts. All counts are `u64` and additions
+**gauges**, not monotonic event counters. Depth decreases on drain; readiness and
+connection time clear on disconnect, while queued messages remain. Gauges are not
+added across restarts. All counts are `u64` and additions
 saturate at `u64::MAX`; TOTAL uses the same saturating arithmetic. Timestamps
 aggregate by maximum. SIGUSR2 moves the live interval into history before
 zeroing live counts, preserving all-time values and current gauges.

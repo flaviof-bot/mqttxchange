@@ -583,7 +583,7 @@ unrecognized YAML a failure instead of silently skipping it.
 
 ### Throttle and queue under load
 
-One egress gate below has `throttle: 1/s`, `queue: 2` and an accepting transport.
+One egress gate below has `throttle: 1/1s`, `queue: 2` and an accepting transport.
 Ingress is unlimited. Arrivals are separated in virtual time, and the router
 drives after each arrival. The bucket begins full; its next whole token after
 M1 is at 1 s. Queue order is oldest to newest. This follows
@@ -594,19 +594,19 @@ M1 is at 1 s. Queue order is oldest to newest. This follows
 sequenceDiagram
     participant A as Arrivals
     participant Q as Egress queue (capacity 2)
-    participant B as Token bucket (1/s)
+    participant B as Token bucket (1/1s)
     participant D as Destination admission
     A->>Q: 0 ms: M1
     B->>Q: Consume initial token (1 to 0)
-    Q->>D: M1 accepted; queue empty
-    A->>Q: 100 ms: M2; queue [M2]
-    Note over Q,B: Less than one whole token; head stays evictable
-    A->>Q: 200 ms: M3; queue [M2, M3]
-    A->>Q: 300 ms: M4; evict M2; queue [M3, M4]
+    Q->>D: M1 accepted, queue empty
+    A->>Q: 100 ms: M2, queue [M2]
+    Note over Q,B: Less than one whole token, head stays evictable
+    A->>Q: 200 ms: M3, queue [M2, M3]
+    A->>Q: 300 ms: M4, evict M2, queue [M3, M4]
     B->>Q: 1000 ms: one token available
-    Q->>D: M3 accepted; consume token; queue [M4]
+    Q->>D: M3 accepted, consume token, queue [M4]
     B->>Q: 2000 ms: one token available
-    Q->>D: M4 accepted; consume token; queue empty
+    Q->>D: M4 accepted, consume token, queue empty
 ```
 
 [SVG fallback](docs/assets/diagrams/throttle-queue.svg).

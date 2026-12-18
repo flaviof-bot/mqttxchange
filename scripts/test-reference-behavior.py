@@ -13,11 +13,12 @@ with tempfile.TemporaryDirectory(prefix="mqttx-reference-") as work:
     def run(*args):
         command = [str(binary), "--brokers", str(brokers), "--rules", str(rules),
                    "--client-id-prefix", "reference", "--log-level", "off", *args]
-        result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=30)
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout
 
     brokers.write_text("brokers:\n  - {name: edge, host: broker-a.invalid}\n"
-                       "  - {name: hub, host: broker-b.invalid, throttle: 1/s, queue: 2}\n")
+                       "  - {name: hub, host: broker-b.invalid, throttle: 1/1s, queue: 2}\n")
     rules.write_text("rules:\n  - {in: edge, out: hub, topic: 'test/#'}\n")
     source.write_text("@0 from=edge test/data M1\n@100ms from=edge test/data M2\n"
                       "@200ms from=edge test/data M3\n@300ms from=edge test/data M4\n")
